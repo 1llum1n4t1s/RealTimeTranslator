@@ -35,26 +35,6 @@ public class SubtitleItem
     public bool IsFinal { get; set; }
 
     /// <summary>
-    /// 表示開始時刻
-    /// </summary>
-    public DateTime DisplayStartTime { get; set; } = DateTime.Now;
-
-    /// <summary>
-    /// 表示終了時刻（フェードアウト開始）
-    /// </summary>
-    public DateTime DisplayEndTime { get; set; }
-
-    /// <summary>
-    /// 表示時間（秒）
-    /// </summary>
-    public double DisplayDurationSeconds { get; set; } = 5.0;
-
-    /// <summary>
-    /// フェードアウト中かどうか
-    /// </summary>
-    public bool IsFadingOut => DateTime.Now >= DisplayEndTime;
-
-    /// <summary>
     /// 表示すべきテキスト
     /// 確定字幕の場合は翻訳文、仮字幕の場合は原文
     /// </summary>

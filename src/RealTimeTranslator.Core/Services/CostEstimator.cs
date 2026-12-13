@@ -32,6 +32,35 @@ public static class CostEstimator
     /// <summary>OpenAI Realtime API の input audio tokens / 秒 (公表値 = 100)。</summary>
     private const double InputAudioTokensPerSecond = 100.0;
 
+    // ───── Gemini Live (gemini-4-live-translate Standard、 公式単価) ─────
+    private const decimal GeminiLiveInputRatePerMillion = 3.5m;    // 入力音声 USD / 1M tokens
+    private const decimal GeminiLiveOutputRatePerMillion = 21m;    // 出力音声 USD / 1M tokens
+    /// <summary>Gemini の音声トークン換算 (1 秒 = 25 tokens)。</summary>
+    private const double GeminiAudioTokensPerSecond = 25.0;
+
+    /// <summary>
+    /// Gemini Live の入力・出力音声秒数から音声トークン数を概算する (有料枠での目安)。
+    /// </summary>
+    public static long EstimateGeminiLiveTokens(double inputSeconds, double outputSeconds)
+    {
+        double total = SanitizeSeconds(inputSeconds) + SanitizeSeconds(outputSeconds);
+        return (long)(total * GeminiAudioTokensPerSecond);
+    }
+
+    /// <summary>
+    /// Gemini Live の推定コスト (USD)。 入力 $3.50 / 1M・出力 $21.00 / 1M tokens、 音声 1 秒 = 25 tokens。
+    /// OpenAI 用の <see cref="ResolveRatePerMillion"/> は "gemini" が "mini" 部分一致で誤判定されるため通さない。
+    /// </summary>
+    public static decimal EstimateGeminiLiveTranslateUsd(double inputSeconds, double outputSeconds)
+    {
+        decimal inputTokens = (decimal)(SanitizeSeconds(inputSeconds) * GeminiAudioTokensPerSecond);
+        decimal outputTokens = (decimal)(SanitizeSeconds(outputSeconds) * GeminiAudioTokensPerSecond);
+        return (inputTokens * GeminiLiveInputRatePerMillion + outputTokens * GeminiLiveOutputRatePerMillion) / 1_000_000m;
+    }
+
+    private static double SanitizeSeconds(double seconds)
+        => seconds <= 0 || double.IsNaN(seconds) || double.IsInfinity(seconds) ? 0 : seconds;
+
     /// <summary>
     /// 送信した音声の秒数から audio input token 数を概算する。
     /// </summary>

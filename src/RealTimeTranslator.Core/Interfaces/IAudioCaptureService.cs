@@ -9,12 +9,6 @@ using RealTimeTranslator.Core.Models;
 public interface IAudioCaptureService : IDisposable
 {
     /// <summary>
-    /// 指定したプロセスIDの音声キャプチャを開始
-    /// </summary>
-    /// <param name="processId">対象プロセスID</param>
-    void StartCapture(int processId);
-
-    /// <summary>
     /// 指定したプロセスIDの音声キャプチャを開始（オーディオセッションが見つかるまで待機）
     /// </summary>
     /// <param name="processId">対象プロセスID</param>
@@ -31,12 +25,6 @@ public interface IAudioCaptureService : IDisposable
     /// キャプチャ中かどうか
     /// </summary>
     bool IsCapturing { get; }
-
-    /// <summary>
-    /// 今回のキャプチャ開始以降、無音でないデータ（振幅が閾値超）を一度でも受信したか。
-    /// 持続無音時の PID 切替判定に利用する。
-    /// </summary>
-    bool HasReceivedNonSilentDataSinceStart { get; }
 
     /// <summary>
     /// 設定を再適用
@@ -61,5 +49,5 @@ public interface IAudioCaptureService : IDisposable
 /// <param name="Error">実行中のキャプチャが予期せず停止した原因。通常の状態遷移では <see langword="null"/>。</param>
 public sealed record CaptureStatusEventArgs(string Message, bool IsWaiting = false, Exception? Error = null);
 
-/// <summary>音声データイベント引数 (16kHz mono float32 + タイムスタンプ)。</summary>
+/// <summary>音声データイベント引数 (キャプチャ形式 48kHz mono float32 の 100 ms チャンク + タイムスタンプ)。</summary>
 public sealed record AudioDataEventArgs(float[] AudioData, DateTime Timestamp);

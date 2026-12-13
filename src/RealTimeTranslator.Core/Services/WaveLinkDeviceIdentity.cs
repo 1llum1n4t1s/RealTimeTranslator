@@ -72,9 +72,7 @@ internal static partial class WaveLinkDeviceIdentity
                 if (!visited.Add(current) || ReadNode(current, rootNode) is not { } node)
                     return false;
                 // チャンネル名を問わず、Wave Mic など同じアダプターの出力も除外する。
-                if (node.HardwareIds.Any(id =>
-                    string.Equals(id, @"USB\VID_0FD9&PID_0096", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(id, @"TUSBAUDIO_ENUM\VID_0FD9&PID_0096&KS", StringComparison.OrdinalIgnoreCase)))
+                if (HasWaveLinkHardwareId(node))
                     return true;
                 currentNode = node.Parent;
             }
@@ -132,10 +130,7 @@ internal static partial class WaveLinkDeviceIdentity
             if (!visited.Add(current) || readNode(current) is not { } node)
                 return VoiceAudioDeviceKind.Unavailable;
 
-            // 公式 3.0.0.466 INF の HardwareID。部分一致では他製品を許可しない。
-            isWaveLink |= node.HardwareIds.Any(id =>
-                string.Equals(id, @"USB\VID_0FD9&PID_0096", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(id, @"TUSBAUDIO_ENUM\VID_0FD9&PID_0096&KS", StringComparison.OrdinalIgnoreCase));
+            isWaveLink |= HasWaveLinkHardwareId(node);
             if (node.Parent is null)
             {
                 // 同じ親を持つ録音 Mix はすべて入力から除外する。
@@ -152,6 +147,11 @@ internal static partial class WaveLinkDeviceIdentity
 
         return VoiceAudioDeviceKind.Unavailable;
     }
+
+    /// <summary>公式 3.0.0.466 INF の HardwareID。部分一致では他製品を許可しない。</summary>
+    private static bool HasWaveLinkHardwareId(WaveLinkDeviceNode node) => node.HardwareIds.Any(id =>
+        string.Equals(id, @"USB\VID_0FD9&PID_0096", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(id, @"TUSBAUDIO_ENUM\VID_0FD9&PID_0096&KS", StringComparison.OrdinalIgnoreCase));
 
     private static WaveLinkDeviceNode? ReadNode(uint deviceNode, uint rootNode)
     {

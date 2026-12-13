@@ -4,11 +4,11 @@
     "net11.0-windows10.0.20348": {
       "1llum1n4t1s.NAudio.Wasapi": {
         "type": "Direct",
-        "requested": "[4.0.11, )",
-        "resolved": "4.0.11",
-        "contentHash": "5c31WEmL/dxp6awTM9qxoxYpS1hTP8u3gR+Rk5ZrVJkO2SPjzgUEDnjjlBnLrjocdRqHE2k915WhYBvaZWewFg==",
+        "requested": "[4.0.12, )",
+        "resolved": "4.0.12",
+        "contentHash": "/wRKTE4U8fd+xW+pSv9H9JyIVK55+jZjadmo3rxFCHS3J1XX4mxtEBfzst9sybsv/wJPE2yVPXjOAECRFrm1MQ==",
         "dependencies": {
-          "1llum1n4t1s.NAudio.Core": "4.0.11"
+          "1llum1n4t1s.NAudio.Core": "4.0.12"
         }
       },
       "Microsoft.ML.OnnxRuntime": {
@@ -22,38 +22,38 @@
       },
       "SuperLightLogger": {
         "type": "Direct",
-        "requested": "[1.0.22, )",
-        "resolved": "1.0.22",
-        "contentHash": "zX7QQzDeFTa1cgppgAtHTnl119qKTyGWzALHutIzv+XE7BWPaBJzxVZAstcHpd7jK9UY7QxVObULQrMWGk3Bmw==",
+        "requested": "[1.0.24, )",
+        "resolved": "1.0.24",
+        "contentHash": "FSXjk+X3Vty4UvNWuQvBaF5esKyVCs/GrKJ6NMHpqoFTnKlgDWWtB8C7FSm6ASndclMy3489GYZMJtfjFTSBkQ==",
         "dependencies": {
-          "Microsoft.Extensions.Logging": "11.0.0"
+          "Microsoft.Extensions.Logging": "11.0.1"
         }
       },
       "System.Security.Cryptography.ProtectedData": {
         "type": "Direct",
-        "requested": "[11.0.0, )",
-        "resolved": "11.0.0",
-        "contentHash": "iS9iyAMwLDPFBzTdcREDkzRBYmwy7aENYl7EXxAvnNJNCbl7+UVRgJfWaVLtVjSeDmT3JIItgGODmuAPljXFww=="
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "+gV7Rrx2fQXRfCxeXqMTOaaWOpvRy6E/6iy2tnNiY3bjoptXHEZMP+PP/+xVdBi8uERH31u4nJk0lhKOh75yyA=="
       },
       "1llum1n4t1s.NAudio.Core": {
         "type": "Transitive",
-        "resolved": "4.0.11",
-        "contentHash": "nMK8Ki+WUu4Q0zD8YSw5tgrfFLNwZf5/jaxpfeRt2hfEPwUFhxyl2Q+Z4Y6Uo2gVwxyLwu10AkwicgQw//6hXQ==",
+        "resolved": "4.0.12",
+        "contentHash": "BJ8xdZoC5AjLLogioE6NqQQgOHve46ss481aXtSXfqNKcnuDC/V65nR1woXRgjlk2gss3P9yxnkD318vPbbbDA==",
         "dependencies": {
-          "System.Numerics.Tensors": "11.0.0"
+          "System.Numerics.Tensors": "11.0.1"
         }
       },
       "Microsoft.Extensions.DependencyInjection": {
         "type": "Transitive",
-        "resolved": "11.0.0",
-        "contentHash": "KygQMITBDDPXw7+AAgdwQvVAaTXuDsc1iCAuvhO73ERxKX+d92cdbgZmpoYF7DIUq2hfs/yO2KD87uIreRy3MA=="
+        "resolved": "11.0.1",
+        "contentHash": "jP60yZEsYAVbGHSGHF8oi/QBdDo+X1D0iH21/19Wv5BcUxhCILwjNS3qMAn+IDLiAceN9wXCvBx1VWUaT6Z4YQ=="
       },
       "Microsoft.Extensions.Logging": {
         "type": "Transitive",
-        "resolved": "11.0.0",
-        "contentHash": "zsse8MOgo0bj2KAEsSkg9WtNAfZbHbTlGeqfhy5PGozomM3zQM0XzumSQzQ0451IWNSJWLqYaSIQEpCi2j1sCA==",
+        "resolved": "11.0.1",
+        "contentHash": "nhyQtnOfPUumnAzPRRHLUFh9IbKMdjpFnJNVxwTA3k8Z8jgMMb7eUGPNyQgwDwMop+UQUPyuo1D7au4hZYqrPQ==",
         "dependencies": {
-          "Microsoft.Extensions.DependencyInjection": "11.0.0"
+          "Microsoft.Extensions.DependencyInjection": "11.0.1"
         }
       },
       "Microsoft.ML.OnnxRuntime.Managed": {
@@ -66,8 +66,8 @@
       },
       "System.Numerics.Tensors": {
         "type": "Transitive",
-        "resolved": "11.0.0",
-        "contentHash": "thx6y1hMzB6LumB/aLcZoLHWq8wr+dbldk/FiNghyT+4ynxo9u2oCTFfb5iDMDG6hykDXLorXuaf4EPEij2BBg=="
+        "resolved": "11.0.1",
+        "contentHash": "uPSmX+cg54OfWRVcMgadiGC7UaZ4GE06YraiR0AFKbwafCq95qCJq+apW7BU2cgN3CDp4jJhKNCStTukRSeX9Q=="
       }
     },
     "net11.0-windows10.0.20348/win-x64": {

@@ -125,38 +125,15 @@ public class TranslationLogEntryTests
 
     [TestMethod]
     [TestCategory("CsvInjection")]
-    public void ToTsvLine_TextStartsWithEquals_PrefixesQuote()
+    [DataRow("=cmd|'/C calc'!A0", '=', DisplayName = "先頭が =")]
+    [DataRow("+SUM(1,2)", '+', DisplayName = "先頭が +")]
+    [DataRow("-1+1", '-', DisplayName = "先頭が -")]
+    [DataRow("@DDEAUTO", '@', DisplayName = "先頭が @")]
+    public void ToTsvLine_TextStartsWithFormulaChar_PrefixesQuote(string text, char head)
     {
-        var entry = new TranslationLogEntry(SampleTime, "ja", "s1", "Chrome", "=cmd|'/C calc'!A0");
+        var entry = new TranslationLogEntry(SampleTime, "ja", "s1", "Chrome", text);
         var line = entry.ToTsvLine();
-        Assert.IsTrue(line.EndsWith("\t'=cmd|'/C calc'!A0"), $"先頭の '=' に対して ' が付与されるはず: {line}");
-    }
-
-    [TestMethod]
-    [TestCategory("CsvInjection")]
-    public void ToTsvLine_TextStartsWithPlus_PrefixesQuote()
-    {
-        var entry = new TranslationLogEntry(SampleTime, "ja", "s1", "Chrome", "+SUM(1,2)");
-        var line = entry.ToTsvLine();
-        Assert.IsTrue(line.EndsWith("\t'+SUM(1,2)"), $"先頭の '+' に対して ' が付与されるはず: {line}");
-    }
-
-    [TestMethod]
-    [TestCategory("CsvInjection")]
-    public void ToTsvLine_TextStartsWithMinus_PrefixesQuote()
-    {
-        var entry = new TranslationLogEntry(SampleTime, "ja", "s1", "Chrome", "-1+1");
-        var line = entry.ToTsvLine();
-        Assert.IsTrue(line.EndsWith("\t'-1+1"), $"先頭の '-' に対して ' が付与されるはず: {line}");
-    }
-
-    [TestMethod]
-    [TestCategory("CsvInjection")]
-    public void ToTsvLine_TextStartsWithAt_PrefixesQuote()
-    {
-        var entry = new TranslationLogEntry(SampleTime, "ja", "s1", "Chrome", "@DDEAUTO");
-        var line = entry.ToTsvLine();
-        Assert.IsTrue(line.EndsWith("\t'@DDEAUTO"), $"先頭の '@' に対して ' が付与されるはず: {line}");
+        Assert.IsTrue(line.EndsWith("\t'" + text), $"先頭の '{head}' に対して ' が付与されるはず: {line}");
     }
 
     [TestMethod]

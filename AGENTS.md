@@ -14,7 +14,7 @@
 
 | パス | 責務 |
 | --- | --- |
-| `src/RealTimeTranslator.Core` | 音声キャプチャ、DSP、VAD、OpenAI 翻訳クライアント、設定・ログの永続化。UI へ依存しない |
+| `src/RealTimeTranslator.Core` | 音声キャプチャ、DSP、VAD、OpenAI / Gemini 翻訳クライアント、設定・ログの永続化。UI へ依存しない |
 | `src/RealTimeTranslator.UI` | Avalonia の View / ViewModel、DI、更新 UI、アプリの起動・終了制御 |
 | `src/RealTimeTranslator.Tests` | Core と UI の MSTest。実機依存テストは `Integration` カテゴリ |
 | `scripts/release-local.ps1` | win-x64 の publish、署名、Velopack パッケージ作成・配信 |
@@ -55,12 +55,23 @@ rg -n --fixed-strings '"net11.0-windows10.0.20348/win-x64"' src -g packages.lock
 
 ## 変更時に守る境界
 
-### 音声と OpenAI 翻訳
+### 音声と字幕プロバイダー
 
+- 字幕の翻訳プロバイダーは OpenAI と Gemini Live から `AppSettings.SubtitleProvider` で選ぶ。ボイス通訳は OpenAI 専用のままで、Gemini を選べない。Soniox・Speechmatics・Azure は戻さない。
 - `AudioCaptureService` はプロセス loopback を 48 kHz / stereo で取得し、mono float へ変換する。リサンプルは `TranslationPipelineService` に集約する。
-- OpenAI セッションでは、入力ゲイン後の同じ 48 kHz 信号から FireRed VAD 用16 kHzと送信用24 kHzを並列生成する。16 kHzを経由して24 kHzを作らない。
-- `IRealtimeTranscriber.InputSampleRate` は OpenAI 字幕音声の24 kHz / mono / PCM16 契約を表す。
-- OpenAI 設定の変更は次の `StartAsync` から有効にし、実行中セッションの client と設定スナップショットを途中で差し替えない。
+- 入力ゲイン後の同じ 48 kHz 信号から、FireRed VAD 用16 kHzと送信用を並列生成する。送信レートはプロバイダー別（OpenAI 24 kHz、Gemini 16 kHz）で、VAD 用16 kHzを経由して送信用を作らない。
+- `IRealtimeTranscriber.InputSampleRate` は接続先の送信レート（mono / PCM16）を表す。pipeline は `StartAsync` で確定した client の値をセッション値（`_activeSendSampleRate` / `_activeSendFrameSamples`）にし、VAD 無効経路・フレームのペア化・無音 padding・デバッグ WAV で共有する。コストは client が24 kHz に換算したサンプル数で集計する。
+- プロバイダーと設定は次の `StartAsync` から有効にし、実行中セッションの client と設定スナップショットを途中で差し替えない。非アクティブ client のイベントは無視する。
+
+### Gemini Live 字幕
+
+- endpoint とモデル（`models/gemini-4-live-translate`）は `GeminiLiveClient` のコード定数で、利用者設定にしない。資格情報を送る前に `ValidateEndpoint`（`wss`、userinfo なし、許可 host `generativelanguage.googleapis.com`）で検証する。テストは `BuildValidatedUri` を使う。
+- API キーは URL の `?key=` で渡すため、URI をログに出さず、ログ・例外・`ErrorReceived`・接続テストの文言・UI には `RedactApiKey` を通す。
+- setup は `outputAudioTranscription` を setup 直下、`translationConfig` を `generationConfig` 内に置く（`BuildSetupMessage`）。入力は16 kHz / PCM16 / mono、字幕は `outputTranscription.text` を delta、`turnComplete` を空の completed として扱い、出力音声は捨てて秒数だけ集計する。
+- 無通信120秒の切断を避けるため、最後の送信から約60秒で100 msのゼロ PCM（keepalive）を送る。keepalive はデバッグ録音へ書かない。
+- 約55分の予定更新と `goAway` 受信での即時更新は `MaxReconnectAttempts > 0` のときだけ行う。`0` ではネットワーク復帰でも再接続しない。setupComplete の10秒タイムアウトは接続失敗として扱う。
+- 設定は `AppSettings.SubtitleProvider` と `AppSettings.Gemini`。フィールドを足したら `AppSettings` の Clone、`SettingsService.CloneWithEncryptedSecrets`、`DpapiHelper.DecryptInPlace` を更新する。言語・再接続・`SilencePaddingMs`・`MaxPartialChars`・`DeltaIdleFinalizeMs` の字幕共通値は `OpenAIRealtime` の値を Gemini でも使う。
+- Gemini のコスト見積もりは `CostEstimator.EstimateGeminiLiveTranslateUsd` を使い、"mini" 部分一致で料金を引く `ResolveRatePerMillion` を通さない。
 
 ### ボイス通訳
 
@@ -98,9 +109,9 @@ rg -n --fixed-strings '"net11.0-windows10.0.20348/win-x64"' src -g packages.lock
 - `OpenAIRealtimeSettings` のフィールド追加時は、保存と接続が共用する `OpenAIRealtimeSettings.Clone` を更新する。`VoiceTranslationSettings.Clone` は `MemberwiseClone` のため、可変参照型を追加するときは独立したコピーになるよう所有関係を見直す。
 - overlay 背景の編集用正本は `BackgroundColorBase` + `BackgroundOpacityPercent`、`BackgroundColor` は表示・旧設定互換用の派生 `#AARRGGBB`。sanitize と各 setter の compose / split 同期を維持し、`BackgroundColorRoundTrip.test.cs` で検証する。
 - 配布物には `settings.default.json` だけを含める。`settings.json` を publish へ含めない。
-- OpenAI の endpoint は、credential を送る前に `wss`、userinfo なし、許可 host を検証する。endpoint の既定値や接続処理を変えるときは allowlist と adversarial テストも更新する。
+- OpenAI と Gemini の endpoint は、credential を送る前に `wss`、userinfo なし、許可 host を検証する。endpoint の既定値や接続処理を変えるときは allowlist と adversarial テストも更新する。
 - 翻訳ログの書き込み・保持期限処理は `TranslationLogService` の単一 channel worker を通す。並行 append / clear の順序を崩さない。
-- デバッグ WAV のヘッダーは OpenAI へ送る24 kHz / mono / PCM16 と一致させる。
+- デバッグ WAV のヘッダーは、セッション開始時に確定した送信レート（OpenAI 24 kHz、Gemini 16 kHz）の mono / PCM16 と一致させる。
 
 ### UI、非同期、終了処理
 
@@ -125,6 +136,7 @@ rg -n --fixed-strings '"net11.0-windows10.0.20348/win-x64"' src -g packages.lock
 - 文書のみ: 記載したパス・コマンド・設定名を `rg` と現行コードで照合し、対象文書の diff と ignore 状態を確認する。
 - Core / UI の通常変更: Release/x64 build と非 Integration テストを実行する。
 - 音声形式・VAD・OpenAI client・字幕分割: 対応する個別テストに加え、`TranslationPipelineService.Happy.test.cs` と `.Adversarial.test.cs` を確認する。
+- Gemini 字幕・プロバイダー切替: `GeminiLiveClient.adversarial.test.cs`（endpoint 検証、setup 構造、goAway、keepalive、キーの伏せ字）、`TranslationPipelineService.Provider.test.cs`（開始時のプロバイダー確定、送信レート別の VAD / padding / デバッグ録音）、`SettingsServiceClone.test.cs`（`SubtitleProvider` / `Gemini` の Clone と DPAPI 暗号化・復号）、`SubtitleProviderSettings.test.cs`（文字列 enum の設定読込往復）、`CostEstimator.test.cs` を確認する。
 - WASAPI の構築・停止・実音取得: `ProcessLoopbackCaptureTests.cs` を確認し、実機検証が可能な場合だけ Integration テストを実行する。
 - 設定・API キー・更新・ログ: clone / round-trip / URI 防御 / 並行順序の該当テストを実行する。
 - ボイス通訳の予定更新: 更新後の送話・試聴の継続、旧音声の破棄、更新中の停止・モード切替、更新失敗時の停止範囲を確認する。実機で確認できない項目は未検証として報告する。
@@ -134,7 +146,7 @@ rg -n --fixed-strings '"net11.0-windows10.0.20348/win-x64"' src -g packages.lock
 
 ### リリースの実行
 
-通常は GitHub Actions の `.github/workflows/release.yml`（Environment `release`）で公開する。main の commit に付けた軽量タグ `v<version>` の push で起動し（/vava がタグを push すると始まる。GitHub Release は作らず、Environment は版タグだけを許可し、`guard` job がタグ・commit・版を検査する）、`vigilia watch HEAD` で完了を確認する（REST枠を使わずGraphQLで取得し、同じ対象は全セッションでキャッシュ共有されるため複数セッションが同時に見てよい）。手動起動（`gh workflow run release.yml --ref v<version>`）は同じタグの再実行にだけ使い、`-f skip_upload=true` は配信せず署名済み成果物だけを Actions に残す。配信前に `test` job が `ci.yml` を呼んでビルドと非 Integration テストを通し、失敗したら `release` job（署名・配信）は動かない（`needs: test`）。Sigilune Action は `1llum1n4t1s/Sigilune@v1`（移動タグ）で使う。ワークフローは `scripts/release-local.ps1 -SkipCleanup` をランナーの一時領域を作業先にして実行するため、ビルド・公開前検証・配信の契約はローカル実行と同じ。署名は [Sigilune](https://github.com/1llum1n4t1s/Sigilune)（Certum SimplySign のクラウド鍵を signtool `/dlib` で使う CLI。SimplySign Desktop・手入力コード不要）が `scripts/Sigilune.Common.ps1` 経由で行い、Velopack には `--signTemplate "<sigilune> sign {{file}}"` を渡す。CI の資格情報は Environment `release` の Secrets（`SIGILUNE_EMAIL` / `SIGILUNE_TOTP_URI` / `CLOUDFLARE_API_TOKEN`）だけに置き、終了時に `sigilune logout` する。ci.yml / build.yml は検証専用で Secrets を読まない。
+通常は GitHub Actions の `.github/workflows/release.yml`（Environment `release`）で公開する。main の commit に付けた軽量タグ `v<version>` の push で起動し（/vava がタグを push すると始まる。GitHub Release は作らず、Environment は版タグだけを許可し、`guard` job がタグ・commit・版を検査する）、`vigilia watch HEAD` で完了を確認する（REST枠を使わずGraphQLで取得し、同じ対象は全セッションでキャッシュ共有されるため複数セッションが同時に見てよい）。手動起動（`gh workflow run release.yml --ref v<version>`）は同じタグの再実行にだけ使い、`-f skip_upload=true` は配信せず署名済み成果物だけを Actions に残す。配信前に `test` job が `ci.yml` を呼んでビルドと非 Integration テストを通し、失敗したら `release` job（署名・配信）は動かない（`needs: test`）。Sigilune Action は `1llum1n4t1s/Sigilune@v1`（移動タグ）で使う。ワークフローは `scripts/release-local.ps1 -SkipCleanup` をランナーの一時領域を作業先にして実行するため、ビルド・公開前検証・配信の契約はローカル実行と同じ。署名は [Sigilune](https://github.com/1llum1n4t1s/Sigilune)（Certum SimplySign のクラウド鍵を signtool `/dlib` で使う CLI。SimplySign Desktop・手入力コード不要）が `scripts/Sigilune.Common.ps1` 経由で行い、Velopack には `--signTemplate "<sigilune> sign {{file}}"` を渡す。CI の資格情報は Environment `release` の Secrets（`SIGILUNE_EMAIL` / `SIGILUNE_TOTP_URI` / `CLOUDFLARE_API_TOKEN`）だけに置き、終了時に `sigilune logout` する。ci.yml は検証専用で Secrets を読まない。
 
 ローカルで実行・再開する場合は、リポジトリルートで Sigilune のクラウドログインを事前確認し、成功した場合だけ実行する（`release-local.ps1` もビルド前に同じ確認を行う）。失敗時は `sigilune status` で登録を確認するよう案内し、ログインを自動再試行せず、署名を省略して続行しない。
 

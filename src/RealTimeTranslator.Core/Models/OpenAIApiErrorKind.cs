@@ -23,4 +23,7 @@ public enum OpenAIApiErrorKind
 
     /// <summary>不正なリクエスト (400 / モデル名 / パラメータ誤り)</summary>
     BadRequest,
+
+    /// <summary>サーバー側の一時的な利用不可 (503 / UNAVAILABLE / DEADLINE_EXCEEDED、リトライで回復可能)</summary>
+    ServiceUnavailable,
 }

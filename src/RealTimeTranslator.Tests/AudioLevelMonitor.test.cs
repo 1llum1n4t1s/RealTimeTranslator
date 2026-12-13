@@ -24,13 +24,11 @@ public sealed class AudioLevelMonitorTests
     {
         public bool StartResult { get; set; } = true;
         public bool IsCapturing { get; private set; }
-        public bool HasReceivedNonSilentDataSinceStart => false;
         public event EventHandler<AudioDataEventArgs>? AudioDataAvailable;
 #pragma warning disable CS0067
         public event EventHandler<CaptureStatusEventArgs>? CaptureStatusChanged;
 #pragma warning restore CS0067
 
-        public void StartCapture(int processId) { IsCapturing = true; }
         public Task<bool> StartCaptureWithRetryAsync(int processId, CancellationToken cancellationToken)
         {
             IsCapturing = StartResult;

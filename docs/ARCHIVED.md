@@ -8,10 +8,9 @@
 - `implementation_details.md`
 - `missing_implementation_details.md`
 - `project_structure.md`
-- `release_guide.md`（過去の手順として参考可。現行の署名・配信フローは [`scripts/release-local.ps1`](../scripts/release-local.ps1) を正とする）
-- `naudio_replacement_candidates.md`
-- `process_loopback_thread_investigation.md`
 - `setup_guide.md`
+
+`release_guide.md`（Velopack + Cloudflare R2 の公開手順）、`naudio_replacement_candidates.md`（NAudio 4.x の利用状況）、`process_loopback_thread_investigation.md`（Process Loopback のスレッド要件）は現行実装に合わせた文書のため、この一覧の対象外です。
 
 ## 参照時の注意
 

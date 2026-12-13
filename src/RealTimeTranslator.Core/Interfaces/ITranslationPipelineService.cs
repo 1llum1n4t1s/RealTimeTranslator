@@ -47,10 +47,8 @@ public interface ITranslationPipelineService : IAsyncDisposable, IDisposable
     /// <returns>非同期操作のタスク</returns>
     Task StopAsync(CancellationToken cancellationToken = default);
 
-    // rere レビュー P2 B1-007: ApplySettingsAsync は実質 dead code だった
-    // (StartAsync 内で _settingsMonitor.CurrentValue から再取得して即上書きされるため)。
-    // hot-reload は IOptionsMonitor.OnChange 経由で各サービスに伝わるので不要。 → 削除済み。
-    // 将来 hot reconnect 機能を実装するなら IRealtimeTranscriber.ConfigureAsync を経由する設計に。
+    // 設定の再適用 API は持たない。StartAsync が設定を取得し直し、実行中の変更は
+    // IOptionsMonitor.OnChange 経由で必要な箇所にだけ伝わる (OpenAI 設定は次の StartAsync から有効)。
 }
 
 /// <summary>無音継続による自動停止の情報。</summary>
@@ -94,7 +92,7 @@ public class PipelineStatsEventArgs : EventArgs
     public long InputAudioTokensEstimate { get; set; }
 
     /// <summary>
-    /// セッション開始からの累積推定コスト (USD)。 モデル不明時はフル料金 ($100/1M) で過大評価寄り。
+    /// セッション開始からの累積推定コスト (USD)。 モデル不明時は現行フル料金 ($32/1M) で過大評価寄り。
     /// </summary>
     public decimal EstimatedCostUsd { get; set; }
 

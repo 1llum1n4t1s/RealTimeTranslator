@@ -64,15 +64,13 @@ public static class LoggerService
     /// <summary>
     /// 既定のログ出力ディレクトリ。
     /// </summary>
-    private static string _logDirectory = Path.Combine(
-        Environment.GetFolderPath(OperatingSystem.IsWindows()
-            ? Environment.SpecialFolder.LocalApplicationData
-            : Environment.SpecialFolder.ApplicationData),
-        "RealTimeTranslator",
-        "logs");
+    private static string _logDirectory = BuildLogDirectory(OperatingSystem.IsWindows()
+        ? Environment.SpecialFolder.LocalApplicationData
+        : Environment.SpecialFolder.ApplicationData);
 
-    /// <summary>ログファイル名のプレフィックス</summary>
-    private static string _filePrefix = "RealTimeTranslator";
+    /// <summary>指定フォルダー配下の `RealTimeTranslator/logs` を返す。</summary>
+    private static string BuildLogDirectory(Environment.SpecialFolder root) =>
+        Path.Combine(Environment.GetFolderPath(root), "RealTimeTranslator", "logs");
 
     /// <summary>UIログ出力のコールバック</summary>
     private static Action<string>? _uiLogCallback;
@@ -80,11 +78,12 @@ public static class LoggerService
     /// <summary>
     /// 最小ログレベル（これ以上のレベルのログのみ出力）
     /// </summary>
-    private static readonly LogLevel MinLogLevel =
 #if DEBUG
-        LogLevel.Debug;
+    private static readonly LogLevel MinLogLevel = LogLevel.Debug;
+    private const string MinLogLevelName = "Debug";
 #else
-        LogLevel.Info;
+    private static readonly LogLevel MinLogLevel = LogLevel.Info;
+    private const string MinLogLevelName = "Information";
 #endif
 
     /// <summary>
@@ -98,11 +97,10 @@ public static class LoggerService
 
         try
         {
-            if (OperatingSystem.IsWindows() && config is null && _logDirectory == Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RealTimeTranslator", "logs"))
+            if (OperatingSystem.IsWindows() && config is null
+                && _logDirectory == BuildLogDirectory(Environment.SpecialFolder.LocalApplicationData))
             {
-                LegacyLogMigration.Move(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "RealTimeTranslator", "logs"), _logDirectory);
+                LegacyLogMigration.Move(BuildLogDirectory(Environment.SpecialFolder.ApplicationData), _logDirectory);
                 var previousLocalDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Kagayoi", "RealTimeTranslator");
                 LegacyLogMigration.Move(Path.Combine(previousLocalDirectory, "logs"), _logDirectory);
@@ -117,7 +115,6 @@ public static class LoggerService
 
             _appName = effectiveConfig.FilePrefix;
             _logDirectory = effectiveConfig.LogDirectory;
-            _filePrefix = effectiveConfig.FilePrefix;
 
             // ディレクトリ作成失敗（権限なし / 不正パス）でも crash させない。
             // 失敗時はファイルロガーを無効化しつつ初期化済みフラグを立てて、
@@ -138,12 +135,7 @@ public static class LoggerService
                 return;
             }
 
-            var minLevel =
-#if DEBUG
-                "Debug";
-#else
-                "Information";
-#endif
+            var minLevel = MinLogLevelName;
 
             LogManager.Configure(builder =>
             {
@@ -171,7 +163,7 @@ public static class LoggerService
 
             // /rere 第2R #F-R2-001 (v1.0.29 候補): 日次 cleanup タイマー起動。
             // 旧実装は Initialize で 1 回だけ cleanup を実行 → 24h+ 連続稼働環境 (ゆろさんの配信用 PC 等) で
-            // 保持期間 (RetentionDays=7) を経過してもファイルが残り Roaming AppData 肥大化していた。
+            // 保持期間 (RetentionDays=7) を経過してもファイルが残り ログフォルダー (既定は Local AppData) が肥大化していた。
             // 1 時間周期で日付変わりを検出して再 cleanup する Task を起動する。
             // Shutdown で _isConfigured=0 になると while 条件で自然終了するので明示停止不要。
             var captureLogDir = effectiveConfig.LogDirectory;
@@ -274,16 +266,10 @@ public static class LoggerService
             {
                 try
                 {
-                    var fileName = Path.GetFileNameWithoutExtension(file);
-                    var parts = fileName.Split('_');
-                    if (parts.Length >= 2 && parts[1].Length == 8 &&
-                        LogFileDateParser.TryParseUnambiguousDate(parts[1], DateTime.Now.Date, out var fileDate))
+                    if (LogFileDateParser.TryParseFileDate(file, out var fileDate) && fileDate < cutoffDate)
                     {
-                        if (fileDate < cutoffDate)
-                        {
-                            File.Delete(file);
-                            Log($"古いログファイルを削除しました: {Path.GetFileName(file)}", LogLevel.Debug);
-                        }
+                        File.Delete(file);
+                        Log($"古いログファイルを削除しました: {Path.GetFileName(file)}", LogLevel.Debug);
                     }
                 }
                 catch (Exception ex)
@@ -397,25 +383,6 @@ public static class LoggerService
     public static void LogError(string message)
     {
         Log(message, LogLevel.Error);
-    }
-
-    /// <summary>
-    /// ログファイルをクリアする
-    /// </summary>
-    public static void ClearLogFile()
-    {
-        try
-        {
-            var logFiles = Directory.GetFiles(_logDirectory, $"{_filePrefix}_*.log");
-            foreach (var file in logFiles)
-            {
-                File.Delete(file);
-            }
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"ログファイル削除エラー: {ex.Message}");
-        }
     }
 
     /// <summary>

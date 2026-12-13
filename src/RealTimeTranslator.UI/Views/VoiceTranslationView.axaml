@@ -202,6 +202,7 @@
                             </ComboBox.ItemTemplate>
                         </ComboBox>
                         <TextBlock Classes="hint" Text="API設定の OpenAI API キーを使用します。字幕側とは別の言語を選べます。"/>
+                        <TextBlock Classes="hint" Text="ボイス通訳は OpenAI 専用です。字幕で Gemini を選んでいても OpenAI API キーが必要です。"/>
                         <StackPanel Spacing="6">
                             <CheckBox Content="押している間だけ送信" IsChecked="{Binding PushToTalkEnabled}"
                                       VerticalAlignment="Center" AutomationProperties.Name="押している間だけ送信（PTT）"

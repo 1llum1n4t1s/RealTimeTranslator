@@ -38,5 +38,8 @@ build_output.txt
 
 .mcp.json
 
+# テスト結果 (trx など)
+[Tt]est[Rr]esults/
+
 # Local release artifacts (scripts/release-local.ps1)
 local-release/

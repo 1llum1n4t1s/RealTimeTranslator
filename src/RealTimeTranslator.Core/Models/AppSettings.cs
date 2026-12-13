@@ -9,6 +9,13 @@ public class AppSettings
     public OpenAIRealtimeSettings OpenAIRealtime { get; set; } = new();
     public VoiceTranslationSettings VoiceTranslation { get; set; } = new();
 
+    /// <summary>字幕翻訳に使うプロバイダー。ボイス通訳は常に OpenAI を使う。</summary>
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public TranslationProvider SubtitleProvider { get; set; } = TranslationProvider.OpenAI;
+
+    /// <summary>字幕翻訳で Gemini Live を選んだときの設定。</summary>
+    public GeminiLiveSettings Gemini { get; set; } = new();
+
     public string LastSelectedProcessName { get; set; } = string.Empty;
     public int LastSelectedProcessId { get; set; }
     public UpdateSettings Update { get; set; } = new();
@@ -21,7 +28,7 @@ public class AppSettings
 }
 
 /// <summary>
-/// 翻訳ログ機能の設定。 確定字幕を `%APPDATA%/Roaming/RealTimeTranslator/logs/translations/` に
+/// 翻訳ログ機能の設定。 確定字幕を `%APPDATA%/RealTimeTranslator/logs/translations/` に
 /// TSV 形式で永続化する機能の挙動を制御する。
 /// </summary>
 public class TranslationLogSettings
@@ -342,6 +349,56 @@ public class OpenAIRealtimeSettings
         MaxPartialChars = MaxPartialChars,
         DeltaIdleFinalizeMs = DeltaIdleFinalizeMs
     };
+}
+
+/// <summary>字幕翻訳のプロバイダー。</summary>
+public enum TranslationProvider
+{
+    OpenAI = 0,
+    Gemini = 1
+}
+
+/// <summary>
+/// Gemini Live API (字幕翻訳) の永続化設定。
+/// endpoint とモデル名は利用者に設定させず、<c>GeminiLiveClient</c> の定数で固定する。
+/// 言語・再接続・padding・文確定の値は字幕パイプラインの共通値として
+/// <see cref="OpenAIRealtimeSettings"/> を使う。
+/// </summary>
+public class GeminiLiveSettings
+{
+    public string ApiKey { get; set; } = string.Empty;
+
+    /// <summary>入力がすでに翻訳先言語のときも、その音声を翻訳先言語として出力する (echoTargetLanguage)。</summary>
+    public bool EchoTargetLanguage { get; set; } = true;
+
+    /// <summary>保存と接続が共通で使う独立スナップショット。</summary>
+    internal GeminiLiveSettings Clone() => new()
+    {
+        ApiKey = ApiKey,
+        EchoTargetLanguage = EchoTargetLanguage
+    };
+}
+
+/// <summary>
+/// Gemini Live 接続時点の不変スナップショット。実行中セッションは途中の設定変更を受けない。
+/// </summary>
+public sealed record GeminiLiveConnectionOptions(
+    string ApiKey,
+    string OutputLanguage,
+    bool EchoTargetLanguage,
+    int ReconnectDelayMs,
+    int MaxReconnectAttempts)
+{
+    // record が生成する ToString() は全メンバーを出す。ログ・例外へ API キーが漏れないよう伏せる。
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("ApiKey = ").Append(string.IsNullOrEmpty(ApiKey) ? string.Empty : "***");
+        builder.Append(", OutputLanguage = ").Append(OutputLanguage);
+        builder.Append(", EchoTargetLanguage = ").Append(EchoTargetLanguage);
+        builder.Append(", ReconnectDelayMs = ").Append(ReconnectDelayMs);
+        builder.Append(", MaxReconnectAttempts = ").Append(MaxReconnectAttempts);
+        return true;
+    }
 }
 
 // GameProfile / GameProfiles は旧 Whisper+LLM ローカル翻訳時代の設定。

@@ -13,6 +13,11 @@
   "AudioCapture": {
     "SampleRate": 16000
   },
+  "SubtitleProvider": "OpenAI",
+  "Gemini": {
+    "ApiKey": "",
+    "EchoTargetLanguage": true
+  },
   "OpenAIRealtime": {
     "ApiKey": "",
     "OutputLanguage": "ja",

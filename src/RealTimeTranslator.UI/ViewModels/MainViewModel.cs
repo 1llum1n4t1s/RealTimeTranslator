@@ -88,25 +88,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial string LogText { get; set; } = string.Empty;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanStart))]
-    public partial bool IsLoading { get; set; }
-
-    [ObservableProperty]
-    public partial string LoadingMessage { get; set; } = "初期化中...";
-
-    [ObservableProperty]
-    public partial double DownloadProgress { get; set; }
-
-    [ObservableProperty]
-    public partial string DownloadStatus { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    public partial string DownloadReason { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    public partial bool IsDownloading { get; set; }
-
     /// <summary>
     /// OpenAI API キーが設定済みかどうか（空白のみは未設定扱い）。
     /// 未設定だと CanStart が常に false になり、UI 側で警告メッセージを表示する。
@@ -114,6 +95,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanStart))]
     public partial bool IsApiKeyConfigured { get; set; }
+
+    /// <summary>未設定警告に出す文言 (選択中の字幕プロバイダーに合わせる)。</summary>
+    [ObservableProperty]
+    public partial string ApiKeyMissingMessage { get; set; } = "OpenAI API キーが未設定です。";
 
     /// <summary>
     /// バージョンタブの「更新の確認」ボタン押下中フラグ。
@@ -164,9 +149,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var savedText = SkippedSecondsByVad > 0
                 ? $" / 🚫 VAD 節約 {FormatDuration(TimeSpan.FromSeconds(SkippedSecondsByVad))}"
                 : string.Empty;
-            return $"⏱ {FormatDuration(SessionDuration)} / 🪙 {InputAudioTokens:N0} tokens / 💰 ${EstimatedCostUsd:F4}{savedText}";
+            // Gemini は入出力の音声秒数からの「有料枠での目安」なので、 OpenAI の推定と表記を分ける。
+            return _statsProvider == TranslationProvider.Gemini
+                ? $"⏱ {FormatDuration(SessionDuration)} / 🪙 約 {InputAudioTokens:N0} tokens (有料枠の目安) / 💰 約 ${EstimatedCostUsd:F4} (有料枠の目安){savedText}"
+                : $"⏱ {FormatDuration(SessionDuration)} / 🪙 {InputAudioTokens:N0} tokens / 💰 ${EstimatedCostUsd:F4}{savedText}";
         }
     }
+
+    // 直近のセッション開始時に確定した字幕プロバイダー (Stop 後の統計表示でも区別を保つ)。
+    private TranslationProvider _statsProvider = TranslationProvider.OpenAI;
+
+    /// <summary>統計表示のツールチップ。 プロバイダーごとの見積もりの前提を説明する。</summary>
+    public string CumulativeStatsToolTip => _statsProvider == TranslationProvider.Gemini
+        ? "Gemini の token 数とコストは、 入力・出力の音声秒数から有料枠の単価で計算した目安です。 無料枠では入出力とも課金されません。 実際の請求は Google AI Studio で確認してください。"
+        : "OpenAI のサーバー使用量 (取得できない場合は送信秒数からの推定) から計算した目安です。 実際の請求は OpenAI ダッシュボードで確認してください。";
 
     private static string FormatDuration(TimeSpan ts)
     {
@@ -218,19 +214,36 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>
     /// 開始ボタンが有効かどうか
     /// </summary>
-    public bool CanStart => SelectedProcess != null && !IsRunning && !IsLoading && IsApiKeyConfigured;
+    public bool CanStart => SelectedProcess != null && !IsRunning && IsApiKeyConfigured;
 
-    /// <summary>OpenAI API キーが設定済みかを判定する。</summary>
+    /// <summary>選択中の字幕プロバイダーの API キーが設定済みかを判定する。</summary>
     private static bool ComputeApiKeyConfigured(AppSettings settings) =>
-        !string.IsNullOrWhiteSpace(settings.OpenAIRealtime.ApiKey);
+        !string.IsNullOrWhiteSpace(GetActiveApiKey(settings));
 
-    // 翻訳ログと表示には字幕用 OpenAI セッションの翻訳先を使う。
+    private static string GetActiveApiKey(AppSettings settings) =>
+        settings.SubtitleProvider == TranslationProvider.Gemini
+            ? settings.Gemini.ApiKey
+            : settings.OpenAIRealtime.ApiKey;
+
+    private static string GetProviderDisplayName(TranslationProvider provider) =>
+        provider == TranslationProvider.Gemini ? "Gemini" : "OpenAI";
+
+    // 翻訳ログと表示には字幕セッションの翻訳先 (OpenAI・Gemini 共通値) を使う。
     private static string GetActiveOutputLanguage(AppSettings settings) =>
         settings.OpenAIRealtime.OutputLanguage ?? string.Empty;
 
-    // 接続開始時に固定される API キーと翻訳先の変更で再開を要求する。
-    private static string GetActiveConfigSignature(AppSettings settings) =>
-        $"OpenAI|{settings.OpenAIRealtime.ApiKey}|{settings.OpenAIRealtime.OutputLanguage}";
+    // 接続開始時に固定されるプロバイダー・API キー・翻訳先・Echo の変更で再開を要求する。
+    // Echo は Gemini 選択時だけ署名に含める (OpenAI 選択中の Gemini 設定変更では止めない)。
+    private static string GetActiveConfigSignature(AppSettings settings)
+    {
+        var provider = settings.SubtitleProvider == TranslationProvider.Gemini
+            ? TranslationProvider.Gemini
+            : TranslationProvider.OpenAI;
+        var echo = provider == TranslationProvider.Gemini
+            ? settings.Gemini.EchoTargetLanguage.ToString()
+            : string.Empty;
+        return $"{provider}|{GetActiveApiKey(settings)}|{settings.OpenAIRealtime.OutputLanguage}|{echo}";
+    }
 
     public SettingsViewModel SettingsVM => _settingsViewModel;
     public VoiceTranslationViewModel? Voice { get; }
@@ -264,6 +277,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _settings = optionsMonitor.CurrentValue;
         _lastActiveConfigSignature = GetActiveConfigSignature(_settings);
         IsApiKeyConfigured = ComputeApiKeyConfigured(_settings);
+        ApiKeyMissingMessage = $"{GetProviderDisplayName(_settings.SubtitleProvider)} API キーが未設定です。";
 
         // 設定変更のイベントを購読。settings.json は DPAPI 暗号化済み API キーで保存されているため、
         // hot-reload された AppSettings も in-place で復号してから消費する。
@@ -281,6 +295,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             Dispatcher.UIThread.Post(() =>
             {
                 IsApiKeyConfigured = ComputeApiKeyConfigured(newSettings);
+                ApiKeyMissingMessage = $"{GetProviderDisplayName(newSettings.SubtitleProvider)} API キーが未設定です。";
             });
         });
 
@@ -321,12 +336,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
             warnings.Add(vadFallbackMessage);
             LoggerService.LogError(vadFallbackMessage);
         }
-        // /rere #F-002 対応: DebugRecordSentAudio が ON のままセッションを開始すると 170MB/h の
+        // /rere #F-002 対応: DebugRecordSentAudio が ON のままセッションを開始すると 170MB/h (OpenAI 24kHz。 Gemini 16kHz は 115MB/h) の
         // ディスク消費が起きる。 ユーザーが「字幕が来ない」調査の途中で ON にしたまま忘れる事故を
         // 構造的に防ぐため、 起動時に明示バナーで通知する (NullVoiceActivityDetector 経路と同型)。
         if (_settings.AudioCapture.DebugRecordSentAudio)
         {
-            warnings.Add("📼 デバッグ録音が ON です (約 170MB/h のディスク消費中)。 確認が終わったら「音声処理」タブで OFF に戻してください。");
+            warnings.Add("📼 デバッグ録音が ON です (OpenAI は約 170MB/h、 Gemini は約 115MB/h のディスク消費中)。 確認が終わったら「音声処理」タブで OFF に戻してください。");
         }
         if (warnings.Count > 0)
         {
@@ -476,16 +491,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
         });
     }
 
+    /// <summary>処理用 CTS を取消・破棄して null にする（_cancellationLock 内）。</summary>
+    private void CancelAndClearProcessingCts()
+    {
+        lock (_cancellationLock)
+        {
+            _processingCancellation?.Cancel();
+            _processingCancellation?.Dispose();
+            _processingCancellation = null;
+        }
+    }
+
     private void OnPipelineAutoPaused(object? sender, AutoPausedEventArgs e)
     {
         RunOnUiThread(() =>
         {
-            lock (_cancellationLock)
-            {
-                _processingCancellation?.Cancel();
-                _processingCancellation?.Dispose();
-                _processingCancellation = null;
-            }
+            CancelAndClearProcessingCts();
 
             IsRunning = false;
             StatusText = $"⏸️ 約{(int)e.SilenceDuration.TotalSeconds}秒間 speech 未検出のため自動停止しました";
@@ -544,10 +565,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private static readonly IBrush NoticeBackground = new SolidColorBrush(Color.Parse("#33FFA500"));
     private static readonly IBrush NoticeBorder = new SolidColorBrush(Color.Parse("#FFFFA500"));
 
-    /// <summary>OpenAI API の致命エラーを赤バナー (タイトル「OpenAI API エラー」) で表示する。</summary>
+    /// <summary>API の致命エラーを赤バナー (タイトル「OpenAI API エラー」 / 「Gemini API エラー」) で表示する。</summary>
     private void ShowApiErrorBanner(string message)
     {
-        ErrorBannerTitle = "OpenAI API エラー";
+        ErrorBannerTitle = $"{GetProviderDisplayName(_statsProvider)} API エラー";
         ErrorBannerIcon = "❌";
         ErrorBannerBackground = ApiErrorBackground;
         ErrorBannerBorderBrush = ApiErrorBorder;
@@ -711,9 +732,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         try
         {
-            var settingsDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "RealTimeTranslator");
+            var settingsDir = SettingsService.SettingsDirectory;
             if (!Directory.Exists(settingsDir))
                 Directory.CreateDirectory(settingsDir);
             Process.Start(new ProcessStartInfo { FileName = settingsDir, UseShellExecute = true });
@@ -753,15 +772,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             Dispatcher.UIThread.Post(action);
         }
-    }
-
-    private static Task RunOnUiThreadAsync(Func<Task> action)
-    {
-        if (Dispatcher.UIThread.CheckAccess())
-        {
-            return action();
-        }
-        return Dispatcher.UIThread.InvokeAsync(action);
     }
 
     /// <summary>
@@ -835,11 +845,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         // SYSTEM 権限プロセスや x64/x86 mix で取れないケースがあるので失敗は無視。
                         var productName = TryGetProductName(p);
 
-                        // セッション所有者がそのまま CaptureProcessId。子プロセスの音声も含まれる。
                         processList.Add(new ProcessInfo
                         {
                             Id = p.Id,
-                            CaptureProcessId = p.Id,
                             Name = name,
                             ProductName = productName,
                             Title = title
@@ -879,7 +887,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 processes = fallbackProcesses.Select(p => new ProcessInfo
                 {
                     Id = p.Id,
-                    CaptureProcessId = p.Id,
                     Name = p.ProcessName,
                     ProductName = TryGetProductName(p),
                     Title = p.MainWindowTitle ?? string.Empty
@@ -935,32 +942,26 @@ public partial class MainViewModel : ObservableObject, IDisposable
             // GameProfile（ホットワード / 辞書 / InitialPrompt）は OpenAI Realtime API 移行で削除済み。
             // 必要なら API の `instructions` フィールドにマップして復活させる。
 
-            Log($"翻訳開始（翻訳先: {GetActiveOutputLanguage(_settings)}）");
+            // 統計表示とエラーバナーのプロバイダー名は、 開始時に確定したものを使う。
+            _statsProvider = _settings.SubtitleProvider == TranslationProvider.Gemini
+                ? TranslationProvider.Gemini
+                : TranslationProvider.OpenAI;
+            OnPropertyChanged(nameof(CumulativeStatsText));
+            OnPropertyChanged(nameof(CumulativeStatsToolTip));
+
+            Log($"翻訳開始（{GetProviderDisplayName(_statsProvider)}、 翻訳先: {GetActiveOutputLanguage(_settings)}）");
 
             await _pipelineService.StartAsync(_processingCancellation.Token);
 
             StatusText = "音声の再生を待機中...";
             StatusColor = Brushes.Orange;
             var selectedPid = SelectedProcess.Id;
-            var capturePid = SelectedProcess.CaptureProcessId;
             Log($"'{SelectedProcess.DisplayName}' (PID: {selectedPid}) の音声再生を待機しています...");
-            LoggerService.LogInfo($"[キャプチャ開始] 表示PID={selectedPid}, CaptureProcessId={capturePid}, Name={SelectedProcess.Name}, DisplayName={SelectedProcess.DisplayName}");
-            // Minimal で実音が取れた条件に合わせ、まず選択行の ProcessId（ウィンドウ／子プロセス）で試す。失敗時のみ CaptureProcessId（セッション所有者）でリトライする。
-            var pidForCapture = selectedPid;
-            LoggerService.LogDebug($"StartAsync: Starting audio capture for process: {SelectedProcess.Name} (PID: {pidForCapture}, Title: {SelectedProcess.Title})");
+            LoggerService.LogInfo($"[キャプチャ開始] 表示PID={selectedPid}, Name={SelectedProcess.Name}, DisplayName={SelectedProcess.DisplayName}");
+            LoggerService.LogDebug($"StartAsync: Starting audio capture for process: {SelectedProcess.Name} (PID: {selectedPid}, Title: {SelectedProcess.Title})");
             var captureStarted = await _audioCaptureService.StartCaptureWithRetryAsync(
-                pidForCapture,
+                selectedPid,
                 _processingCancellation.Token);
-
-            if (!captureStarted && capturePid != selectedPid)
-            {
-                LoggerService.LogInfo($"[キャプチャ] 選択PID={selectedPid} で開始できなかったため、セッション所有者PID={capturePid} でリトライします");
-                captureStarted = await _audioCaptureService.StartCaptureWithRetryAsync(
-                    capturePid,
-                    _processingCancellation.Token);
-                if (captureStarted)
-                    pidForCapture = capturePid;
-            }
 
             if (!captureStarted)
             {
@@ -975,22 +976,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
             StatusText = "実行中";
             StatusColor = Brushes.Green;
             Log($"'{SelectedProcess.DisplayName}' の音声キャプチャを開始しました");
-
-            // セッション所有者PIDでキャプチャしている場合のみ、持続無音時に選択PIDへフォールバックする監視を開始する。
-            if (captureStarted && pidForCapture == capturePid && capturePid != selectedPid)
-            {
-                var ct = _processingCancellation?.Token ?? CancellationToken.None;
-                _ = TryFallbackToWindowPidAfterSilenceAsync(selectedPid, ct);
-            }
         }
         catch (Exception ex)
         {
-            lock (_cancellationLock)
-            {
-                _processingCancellation?.Cancel();
-                _processingCancellation?.Dispose();
-                _processingCancellation = null;
-            }
+            CancelAndClearProcessingCts();
             try
             {
                 // pipeline 開始後に WASAPI キャプチャ開始が例外になった場合も接続を残さない。
@@ -1014,52 +1003,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// セッション所有者 PID でキャプチャ開始後、一定時間無音なら選択ウィンドウの PID で再キャプチャを試行する。
-    /// </summary>
-    private async Task TryFallbackToWindowPidAfterSilenceAsync(int windowPid, CancellationToken cancellationToken)
-    {
-        const int silenceCheckDelayMs = 2500;
-        try
-        {
-            await Task.Delay(silenceCheckDelayMs, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        await RunOnUiThreadAsync(async () =>
-        {
-            if (!IsRunning || cancellationToken.IsCancellationRequested)
-                return;
-            if (_audioCaptureService.HasReceivedNonSilentDataSinceStart)
-                return;
-            LoggerService.LogInfo($"[キャプチャ] 持続無音のため選択ウィンドウPID={windowPid} で再キャプチャを試行します");
-            Log("音声が検出されないため、別のプロセスで再キャプチャを試行します…");
-            _audioCaptureService.StopCapture();
-            var started = await _audioCaptureService.StartCaptureWithRetryAsync(
-                windowPid,
-                cancellationToken);
-            if (started)
-            {
-                LoggerService.LogInfo($"[キャプチャ] 選択ウィンドウPID={windowPid} でキャプチャを開始しました");
-                Log("再キャプチャを開始しました");
-            }
-        });
-    }
-
-    /// <summary>
     /// 翻訳処理を停止する
     /// </summary>
     [RelayCommand]
     private async Task StopAsync()
     {
         // スレッドセーフにCancellationTokenSourceをクリーンアップ
-        lock (_cancellationLock)
-        {
-            _processingCancellation?.Cancel();
-            _processingCancellation?.Dispose();
-            _processingCancellation = null;
-        }
+        CancelAndClearProcessingCts();
 
         // pipelineService.StopAsync は内部で WASAPI 停止 (Task.Run+3s) + audio task (2s) +
         // WS close (3s) の wait を順次含む。 全体で最大 ~8s だが通常は数百ms 以下で完了する。
@@ -1168,12 +1118,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         try
         {
-            lock (_cancellationLock)
-            {
-                _processingCancellation?.Cancel();
-                _processingCancellation?.Dispose();
-                _processingCancellation = null;
-            }
+            CancelAndClearProcessingCts();
 
             try
             {
@@ -1203,10 +1148,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
 
-    // OnSelectedProcessChanged は SaveLastSelectedProcess の副作用のため partial void を残す。
-    // CanStart の通知は [NotifyPropertyChangedFor] が SelectedProcess 側で行う想定だが、
-    // SelectedProcess は元々 [ObservableProperty] 由来ではなく manual な setter 経由のため、
-    // 既存挙動維持として明示通知を残す。
+    // OnSelectedProcessChanged は選択の保存とプレビュー再開の副作用のため partial void で持つ。
+    // CanStart はこのフックで明示的に通知する。
     partial void OnSelectedProcessChanged(ProcessInfo? value)
     {
         OnPropertyChanged(nameof(CanStart));
@@ -1214,7 +1157,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // プロセスを切り替えたら、 そのプロセスの音量をプレビューメーターに出す (翻訳停止中のみ)。
         StartPreviewMonitor();
     }
-    // IsRunning / IsLoading / IsApiKeyConfigured の CanStart 通知は
+    // IsRunning / IsApiKeyConfigured の CanStart 通知は
     // [NotifyPropertyChangedFor(nameof(CanStart))] でフィールド側に集約済み (手動 OnPropertyChanged 排除)。
 
     private void RestoreLastSelectedProcess()
@@ -1439,12 +1382,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             LoggerService.LogError($"MainViewModel.Dispose: レベルモニタ停止エラー: {ex.Message}");
         }
 
-        lock (_cancellationLock)
-        {
-            _processingCancellation?.Cancel();
-            _processingCancellation?.Dispose();
-            _processingCancellation = null;
-        }
+        CancelAndClearProcessingCts();
 
         _settingsChangeSubscription?.Dispose();
 
@@ -1474,11 +1412,6 @@ public class ProcessInfo
     /// プロセスID（表示・選択用）
     /// </summary>
     public int Id { get; set; }
-
-    /// <summary>
-    /// Process Loopback キャプチャに使うプロセスID（オーディオセッションを持つプロセス。同名の子プロセスの場合はセッション所有者の PID）
-    /// </summary>
-    public int CaptureProcessId { get; set; }
 
     /// <summary>
     /// プロセス名 (ProcessName。 例: "chrome", "Discord")

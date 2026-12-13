@@ -159,17 +159,26 @@ public sealed class TranslationPipelineServiceSentenceSplitTests
             "prefix 不一致時は skip され、 IsFinal emit はゼロのはず (rere P0 #1)");
     }
 
-    /// <test rere="P0 #1 (再接続時リセット)" />
+    /// <test rere="P0 #1 (再接続時リセット) / #D-002 (v1.0.28 拡張)" />
     [TestMethod]
     [TestCategory("SentenceSplit")]
-    public void OnConnectionStateChanged_ReconnectingToConnected_ResetsFinalizedTranscript()
+    // 再接続シミュレート: Connected → Reconnecting → Connected
+    [DataRow(ConnectionState.Reconnecting, DisplayName = "Reconnecting から Connected")]
+    // /rere #D-002: NW スタック種別によっては Reconnecting を経由せず Disconnected → Connected の
+    // 直接遷移が発生する。 旧 v1.0.27 はこの経路で _lastFinalizedTranscript が残り字幕完全停止していた。
+    [DataRow(ConnectionState.Disconnected, DisplayName = "Disconnected から Connected")]
+    // /rere #D-002: Failed → Connected の経路 (NW 復帰ハンドラからの直接再接続) でもリセット必須
+    [DataRow(ConnectionState.Failed, DisplayName = "Failed から Connected")]
+    // /rere #D-002: 初回接続 (Connecting → Connected) もリセットを通す。
+    // 初回は _lastFinalizedTranscript が空のため Clear() は no-op だが、 後続の挙動を統一する。
+    [DataRow(ConnectionState.Connecting, DisplayName = "Connecting から Connected")]
+    public void OnConnectionStateChanged_ToConnected_ResetsFinalizedTranscript(ConnectionState from)
     {
         var (pipeline, transcriber, emitted) = CreatePipeline();
         transcriber.RaiseDelta("旧セッションの文。");
         Assert.AreEqual(1, emitted.Count(x => x.IsFinal), "旧セッションで 1 件 emit");
 
-        // 再接続シミュレート: Connected → Reconnecting → Connected
-        transcriber.RaiseStateChanged(ConnectionState.Reconnecting);
+        transcriber.RaiseStateChanged(from);
         transcriber.RaiseStateChanged(ConnectionState.Connected);
 
         // 新セッションで新規 transcript を受領
@@ -178,74 +187,7 @@ public sealed class TranslationPipelineServiceSentenceSplitTests
 
         // リセットされていれば prefix mismatch にならず、 そのまま 1 件 emit されるはず
         Assert.AreEqual(1, emitted.Count(x => x.IsFinal),
-            "再接続後は _lastFinalizedTranscript リセットで新セッションが正常に動くはず");
-        Assert.AreEqual("新セッションの文。", emitted.First(x => x.IsFinal).TranslatedText);
-    }
-
-    /// <test rere="#D-002 (v1.0.28 拡張)" />
-    [TestMethod]
-    [TestCategory("SentenceSplit")]
-    public void OnConnectionStateChanged_DisconnectedToConnected_ResetsFinalizedTranscript()
-    {
-        // /rere #D-002: NW スタック種別によっては Reconnecting を経由せず
-        // Disconnected → Connected の直接遷移が発生する。 旧 v1.0.27 はこの経路で
-        // _lastFinalizedTranscript が残り字幕完全停止していた (再起動以外復旧不能)。
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        transcriber.RaiseDelta("旧セッションの文。");
-        Assert.AreEqual(1, emitted.Count(x => x.IsFinal), "旧セッションで 1 件 emit");
-
-        // Disconnected → Connected 直接遷移 (Reconnecting を経由しない)
-        transcriber.RaiseStateChanged(ConnectionState.Disconnected);
-        transcriber.RaiseStateChanged(ConnectionState.Connected);
-
-        emitted.Clear();
-        transcriber.RaiseDelta("新セッションの文。");
-
-        Assert.AreEqual(1, emitted.Count(x => x.IsFinal),
-            "Disconnected → Connected 直接遷移でも _lastFinalizedTranscript はリセットされるべき (#D-002)");
-        Assert.AreEqual("新セッションの文。", emitted.First(x => x.IsFinal).TranslatedText);
-    }
-
-    /// <test rere="#D-002 (v1.0.28 拡張)" />
-    [TestMethod]
-    [TestCategory("SentenceSplit")]
-    public void OnConnectionStateChanged_FailedToConnected_ResetsFinalizedTranscript()
-    {
-        // /rere #D-002: Failed → Connected の経路 (NW 復帰ハンドラからの直接再接続) でもリセット必須
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        transcriber.RaiseDelta("旧セッションの文。");
-        Assert.AreEqual(1, emitted.Count(x => x.IsFinal));
-
-        transcriber.RaiseStateChanged(ConnectionState.Failed);
-        transcriber.RaiseStateChanged(ConnectionState.Connected);
-
-        emitted.Clear();
-        transcriber.RaiseDelta("新セッションの文。");
-
-        Assert.AreEqual(1, emitted.Count(x => x.IsFinal),
-            "Failed → Connected でも _lastFinalizedTranscript はリセットされるべき (#D-002)");
-        Assert.AreEqual("新セッションの文。", emitted.First(x => x.IsFinal).TranslatedText);
-    }
-
-    /// <test rere="#D-002 (v1.0.28 拡張)" />
-    [TestMethod]
-    [TestCategory("SentenceSplit")]
-    public void OnConnectionStateChanged_ConnectingToConnected_ResetsFinalizedTranscript()
-    {
-        // /rere #D-002: 初回接続 (Disconnected → Connecting → Connected) もリセットを通す。
-        // 初回は _lastFinalizedTranscript が空のため Clear() は no-op だが、 後続の挙動を統一する。
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        transcriber.RaiseDelta("旧セッションの文。");
-        Assert.AreEqual(1, emitted.Count(x => x.IsFinal));
-
-        transcriber.RaiseStateChanged(ConnectionState.Connecting);
-        transcriber.RaiseStateChanged(ConnectionState.Connected);
-
-        emitted.Clear();
-        transcriber.RaiseDelta("新セッションの文。");
-
-        Assert.AreEqual(1, emitted.Count(x => x.IsFinal),
-            "Connecting → Connected でも _lastFinalizedTranscript はリセットされるべき (#D-002)");
+            $"{from} → Connected でも _lastFinalizedTranscript はリセットされるべき (#D-002)");
         Assert.AreEqual("新セッションの文。", emitted.First(x => x.IsFinal).TranslatedText);
     }
 

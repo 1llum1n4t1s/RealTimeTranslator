@@ -29,8 +29,10 @@ public sealed class OpenAIApiException : InvalidOperationException
                               or OpenAIApiErrorKind.InvalidApiKey
                               or OpenAIApiErrorKind.Forbidden;
 
-    public OpenAIApiException(OpenAIApiErrorKind kind, string friendlyMessage, string originalMessage)
-        : base($"{friendlyMessage}（OpenAI 原文: {originalMessage}）")
+    /// <param name="originalLabel">原文の前に付けるラベル。既定は OpenAI 用。Gemini など他プロバイダーは自分の名前を渡す。</param>
+    public OpenAIApiException(
+        OpenAIApiErrorKind kind, string friendlyMessage, string originalMessage, string originalLabel = "OpenAI 原文")
+        : base($"{friendlyMessage}（{originalLabel}: {originalMessage}）")
     {
         Kind = kind;
         FriendlyMessage = friendlyMessage;

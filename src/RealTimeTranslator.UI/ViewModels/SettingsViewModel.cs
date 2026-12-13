@@ -307,6 +307,14 @@ public partial class SettingsViewModel : ObservableObject
             changed = true;
         }
 
+        // 手書き編集などで未定義の enum 値が入っていたら OpenAI に戻す。
+        if (!Enum.IsDefined(_settings.SubtitleProvider))
+        {
+            LoggerService.LogInfo($"SettingsViewModel.Sanitize: SubtitleProvider={(int)_settings.SubtitleProvider} が未定義 → OpenAI に矯正");
+            _settings.SubtitleProvider = TranslationProvider.OpenAI;
+            changed = true;
+        }
+
         if (string.IsNullOrWhiteSpace(_settings.OpenAIRealtime.OutputLanguage) ||
             !OutputLanguageOptions.Any(o => o.Code == _settings.OpenAIRealtime.OutputLanguage))
         {
@@ -373,6 +381,74 @@ public partial class SettingsViewModel : ObservableObject
             if (_settings.OpenAIRealtime.ApiKey != value)
             {
                 _settings.OpenAIRealtime.ApiKey = value;
+                OnPropertyChanged();
+                ScheduleAutoSave();
+            }
+        }
+    }
+
+    /// <summary>字幕翻訳のプロバイダー。次の開始から有効になる (実行中は変更しても差し替わらない)。</summary>
+    public TranslationProvider SubtitleProvider
+    {
+        get => _settings.SubtitleProvider;
+        set
+        {
+            if (_settings.SubtitleProvider != value)
+            {
+                _settings.SubtitleProvider = value;
+                // 別プロバイダーの接続テスト結果を残さない。
+                ApiTestResult = string.Empty;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsGeminiSelected));
+                OnPropertyChanged(nameof(IsOpenAISelected));
+                ScheduleAutoSave();
+            }
+        }
+    }
+
+    /// <summary>Gemini が選択されているか (トグルボタンと表示切替のバインド用)。</summary>
+    public bool IsGeminiSelected
+    {
+        get => _settings.SubtitleProvider == TranslationProvider.Gemini;
+        set => SubtitleProvider = value ? TranslationProvider.Gemini : TranslationProvider.OpenAI;
+    }
+
+    /// <summary>OpenAI が選択されているか。false の通知 (選択解除) では状態を変えない。</summary>
+    public bool IsOpenAISelected
+    {
+        get => _settings.SubtitleProvider != TranslationProvider.Gemini;
+        set
+        {
+            if (value)
+            {
+                SubtitleProvider = TranslationProvider.OpenAI;
+            }
+        }
+    }
+
+    public string GeminiApiKey
+    {
+        get => _settings.Gemini.ApiKey;
+        set
+        {
+            if (_settings.Gemini.ApiKey != value)
+            {
+                _settings.Gemini.ApiKey = value;
+                OnPropertyChanged();
+                ScheduleAutoSave();
+            }
+        }
+    }
+
+    /// <summary>入力がすでに翻訳先言語のときも、その音声を翻訳先言語として出力する (Gemini の echoTargetLanguage)。</summary>
+    public bool GeminiEchoTargetLanguage
+    {
+        get => _settings.Gemini.EchoTargetLanguage;
+        set
+        {
+            if (_settings.Gemini.EchoTargetLanguage != value)
+            {
+                _settings.Gemini.EchoTargetLanguage = value;
                 OnPropertyChanged();
                 ScheduleAutoSave();
             }
@@ -610,7 +686,7 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     /// <summary>
-    /// OpenAI に送信される PCM16 (24kHz / Mono) を %APPDATA%/RealTimeTranslator/debug/ に
+    /// 翻訳先へ送信される PCM16 (OpenAI は 24kHz / Gemini は 16kHz、 Mono) を %APPDATA%/RealTimeTranslator/debug/ に
     /// WAV 録音するデバッグ機能。 セッションごとに 1 ファイル。 サイレンス padding 含めて
     /// 「実送信と完全一致」のバイト列を記録するので、 字幕が来ないときに「何が送られているか」を
     /// 後から再生して確認できる。 token / 容量を消費するので恒常 ON は推奨しない。
@@ -673,12 +749,9 @@ public partial class SettingsViewModel : ObservableObject
     //   v1.0.36: NightModeCompressor 削除 (server VAD が句点を返さなくなる経路を誘発しやすく多層防御の相互依存が重かった)
     //   v1.0.40: AntiClipLimiter 削除 (レベルメーターを見て手動でレベル管理する OBS 方式に変更)
 
-    // Input level meter (audio tab): peak after input gain. Pushed in by MainViewModel. Norm=0..1, PeakDb numeric, Text label.
+    // Input level meter (audio tab): peak after input gain. Pushed in by MainViewModel. Norm=0..1, Text label.
     private double _inputLevelNorm;
     public double InputLevelNorm { get => _inputLevelNorm; set => SetProperty(ref _inputLevelNorm, value); }
-
-    private double _inputLevelPeakDb = -120d;
-    public double InputLevelPeakDb { get => _inputLevelPeakDb; set => SetProperty(ref _inputLevelPeakDb, value); }
 
     private string _inputLevelText = "-∞ dB";
     public string InputLevelText { get => _inputLevelText; set => SetProperty(ref _inputLevelText, value); }
@@ -722,7 +795,6 @@ public partial class SettingsViewModel : ObservableObject
         double norm = (peakDb - floorDb) / (0.0 - floorDb);
         if (norm < 0) norm = 0; else if (norm > 1) norm = 1;
         InputLevelNorm = norm;
-        InputLevelPeakDb = peakDb;
         InputLevelText = peakDb <= floorDb ? "-∞ dB" : $"{peakDb:0.0} dB";
 
         // クリップ到達で点灯期限を更新し、 期限内かどうかで点灯状態を決める。
@@ -736,7 +808,6 @@ public partial class SettingsViewModel : ObservableObject
     public void ResetInputLevel()
     {
         InputLevelNorm = 0d;
-        InputLevelPeakDb = -120d;
         InputLevelText = "-∞ dB";
         // 停止後はレベル更新が止まるため、 ホールド中のクリップ点灯が残らないよう明示的に消す。
         _clipHoldUntil = TimeSpan.MinValue;
@@ -963,7 +1034,9 @@ public partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private async Task TestApiConnectionAsync()
     {
-        if (string.IsNullOrWhiteSpace(_settings.OpenAIRealtime.ApiKey))
+        // ボタン押下時点のプロバイダーで固定する (待機中に切り替わっても別の結果を出さない)。
+        bool useGemini = _settings.SubtitleProvider == TranslationProvider.Gemini;
+        if (string.IsNullOrWhiteSpace(useGemini ? _settings.Gemini.ApiKey : _settings.OpenAIRealtime.ApiKey))
         {
             ApiTestResult = "APIキーを入力してください";
             return;
@@ -974,12 +1047,40 @@ public partial class SettingsViewModel : ObservableObject
 
         try
         {
-            var (_, message) = await OpenAIRealtimeClient.TestConnectionAsync(_settings.OpenAIRealtime);
-            ApiTestResult = message;
+            if (useGemini)
+            {
+                var geminiOptions = new GeminiLiveConnectionOptions(
+                    _settings.Gemini.ApiKey,
+                    _settings.OpenAIRealtime.OutputLanguage,
+                    _settings.Gemini.EchoTargetLanguage,
+                    _settings.OpenAIRealtime.ReconnectDelayMs,
+                    _settings.OpenAIRealtime.MaxReconnectAttempts);
+                var (_, geminiMessage) = await GeminiLiveClient.TestConnectionAsync(geminiOptions);
+                // 切り替え後に別プロバイダーの結果を表示しない。
+                if (_settings.SubtitleProvider == TranslationProvider.Gemini)
+                {
+                    ApiTestResult = geminiMessage;
+                }
+            }
+            else
+            {
+                var (_, message) = await OpenAIRealtimeClient.TestConnectionAsync(_settings.OpenAIRealtime);
+                if (_settings.SubtitleProvider != TranslationProvider.Gemini)
+                {
+                    ApiTestResult = message;
+                }
+            }
         }
         catch (Exception ex)
         {
-            ApiTestResult = $"テスト失敗: {ex.Message}";
+            // Gemini は URI にキーを含むため、例外メッセージは UI へ出さず型名だけ示す。
+            // 切り替え後に別プロバイダーの失敗を表示しない (成功時と同じ判定)。
+            if ((_settings.SubtitleProvider == TranslationProvider.Gemini) == useGemini)
+            {
+                ApiTestResult = useGemini
+                    ? $"テスト失敗: {ex.GetType().Name}"
+                    : $"テスト失敗: {ex.Message}";
+            }
         }
         finally
         {

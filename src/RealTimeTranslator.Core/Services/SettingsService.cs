@@ -24,7 +24,7 @@ public interface ISettingsService
 
 /// <summary>
 /// 設定の保存を担当するサービスの実装。
-/// 保存先は %APPDATA%\Roaming\RealTimeTranslator\settings.json。
+/// 保存先は %APPDATA%\RealTimeTranslator\settings.json (Roaming AppData)。
 /// </summary>
 public class SettingsService : ISettingsService
 {
@@ -111,6 +111,11 @@ public class SettingsService : ISettingsService
         _settingsPath = SettingsFilePath;
     }
 
+    // rere I-5: SettingsViewModel の autosave (500ms debounce) と UpdateService の VersionIgnored
+    // ハンドラ (fire-and-forget SaveAsync) が並走するシナリオで、 同じ tempPath への File.Replace race を
+    // 防ぐためインスタンス内で直列化。 同プロセス内の複数 SaveAsync は順次実行される。
+    private readonly SemaphoreSlim _saveLock = new(1, 1);
+
     /// <summary>
     /// 設定をファイルに保存するメソッド
     /// </summary>
@@ -119,11 +124,6 @@ public class SettingsService : ISettingsService
     /// プロセス中断・電源断時に settings.json が部分書込のまま壊れることを防ぐ。
     /// 機微フィールド（OpenAIRealtime.ApiKey）は DPAPI で暗号化してから JSON 化する。
     /// </remarks>
-    // rere I-5: SettingsViewModel の autosave (500ms debounce) と UpdateService の VersionIgnored
-    // ハンドラ (fire-and-forget SaveAsync) が並走するシナリオで、 同じ tempPath への File.Replace race を
-    // 防ぐためインスタンス内で直列化。 同プロセス内の複数 SaveAsync は順次実行される。
-    private readonly SemaphoreSlim _saveLock = new(1, 1);
-
     public async Task SaveAsync(AppSettings settings)
     {
         await _saveLock.WaitAsync().ConfigureAwait(false);
@@ -162,7 +162,7 @@ public class SettingsService : ISettingsService
     }
 
     /// <summary>
-    /// 機微フィールド（OpenAIRealtime.ApiKey）を DPAPI 暗号化したシャロークローンを返す。
+    /// 機微フィールド（OpenAIRealtime.ApiKey / Gemini.ApiKey）を DPAPI 暗号化したシャロークローンを返す。
     /// 呼び出し側の元オブジェクトは平文のまま保持される。
     ///
     /// ⚠️ ここはフィールド追加時のコピー漏れが「autosave のたびに設定が default へ静かに戻る」バグになる
@@ -175,6 +175,8 @@ public class SettingsService : ISettingsService
         AudioCapture = source.AudioCapture,
         VoiceTranslation = source.VoiceTranslation.Clone(),
         OpenAIRealtime = CloneWithEncryptedApiKey(source.OpenAIRealtime),
+        SubtitleProvider = source.SubtitleProvider,
+        Gemini = CloneWithEncryptedApiKey(source.Gemini),
         LastSelectedProcessName = source.LastSelectedProcessName,
         LastSelectedProcessId = source.LastSelectedProcessId,
         Update = source.Update,
@@ -188,6 +190,14 @@ public class SettingsService : ISettingsService
     public void DecryptApiKey(AppSettings settings) => DpapiHelper.DecryptInPlace(settings);
 
     private static OpenAIRealtimeSettings CloneWithEncryptedApiKey(OpenAIRealtimeSettings source)
+    {
+        var encryptedApiKey = DpapiHelper.Encrypt(source.ApiKey);
+        var clone = source.Clone();
+        clone.ApiKey = encryptedApiKey;
+        return clone;
+    }
+
+    private static GeminiLiveSettings CloneWithEncryptedApiKey(GeminiLiveSettings source)
     {
         var encryptedApiKey = DpapiHelper.Encrypt(source.ApiKey);
         var clone = source.Clone();

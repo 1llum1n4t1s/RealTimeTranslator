@@ -43,9 +43,26 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
     private Task? _receiveTask;
     private Task? _sendTask;
     // /rere #C2-005: 容量を定数化して SendAudio のドロップ件数検知 (reader.Count >= capacity) と
-    // Channel 構築時の指定を 1 箇所で管理する。 旧実装は line 156 / 908 で 30 をハードコードしていた。
+    // Channel 構築時の指定 (CreateSendChannel) を 1 箇所で管理する。
+    // 送信 1 件は VAD 経路で 32ms フレーム (発話冒頭は pre-roll と結合した 1 件。 VAD 無効時は 100ms chunk)。 容量 30 でバックログ時の
+    // 最大遅延を VAD 経路で約 1 秒、 VAD 無効時でも約 3 秒に抑え、 超過分は DropOldest で古い音声から捨てる。
     private const int SendChannelCapacity = 30;
     private Channel<byte[]>? _sendChannel;
+
+    private static Channel<byte[]> CreateSendChannel()
+        => Channel.CreateBounded<byte[]>(new BoundedChannelOptions(SendChannelCapacity)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true
+        });
+
+    // endpoint + model から接続 URI を組み立て、資格情報を送る前にスキーム・ホストを検証する。
+    private static Uri BuildValidatedUri(OpenAIRealtimeSettings settings)
+    {
+        var uri = new Uri($"{settings.Endpoint}?model={Uri.EscapeDataString(settings.Model)}");
+        ValidateEndpoint(uri);
+        return uri;
+    }
     private OpenAIRealtimeSettings _settings = new();
     private int _reconnectAttempts;
     private int _disposed;
@@ -62,8 +79,6 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
     // WebSocket.SendAsync は同時 in-flight 1 件しか許されない仕様 (RFC 6455)。
     // 現状 SendLoopAsync 単独 writer なので機能的には不要だが、 将来別経路の SendAsync 追加
     // (新 control frame 送信等) に備えた safety net として残置。 取得コストは μs オーダーで無視できる。
-    // /rere 第2R #B2-001-CONT (v1.0.29 候補): SendCommit デッドコード削除に伴って排他理由は消失したが
-    // 構造的予防として保持する選択。
     private readonly SemaphoreSlim _wsSendLock = new(1, 1);
 
     // 受信した event type を最初の 1 回だけ Info ログに出すための記憶（診断用）。
@@ -191,14 +206,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
             }
 
             _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            // 容量 30: 1 chunk ≒ 80ms で約 2.4 秒分のバッファ。
-            // 旧 100 (≒8秒) だと DropOldest 発動まで時間がかかり追いつきが遅かった。
-            // 30 にすることでバックログ時の最大遅延を ~2.4 秒に短縮する。
-            _sendChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(SendChannelCapacity)
-            {
-                FullMode = BoundedChannelFullMode.DropOldest,
-                SingleReader = true
-            });
+            _sendChannel = CreateSendChannel();
 
             try
             {
@@ -258,12 +266,6 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
         }
     }
 
-    // /rere 第2R #B2-001-CONT (v1.0.29 候補): SendCommit() メソッド削除。
-    // v1.0.26 試験実装 (`session.input_audio_buffer.commit` 送信) は API に拒否され (BadRequest 大量発生)、
-    // v1.0.27 で「無音 PCM 継続送信」戦略に置換、 v1.0.28 実機で 11 件完結文 emit を観測して
-    // #D-001 戦略採用確定。 SendCommit はプロダクション未使用デッドコードとして削除。
-    // 関連: IRealtimeTranscriber インターフェースからも削除、 全 test double から no-op 実装削除。
-
     public async Task DisconnectAsync()
     {
         _shouldReconnect = false;
@@ -318,11 +320,10 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
     public static async Task<(bool Success, string Message)> TestConnectionAsync(
         OpenAIRealtimeSettings settings, CancellationToken ct = default)
     {
-        var uri = new Uri($"{settings.Endpoint}?model={Uri.EscapeDataString(settings.Model)}");
-
+        Uri uri;
         try
         {
-            ValidateEndpoint(uri);
+            uri = BuildValidatedUri(settings);
         }
         catch (InvalidOperationException ex)
         {
@@ -340,7 +341,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
             await ws.ConnectAsync(uri, timeoutCts.Token).ConfigureAwait(false);
 
             var buffer = new byte[4096];
-            var result = await ws.ReceiveAsync(buffer, timeoutCts.Token).ConfigureAwait(false);
+            var result = await ws.ReceiveAsync(buffer.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
             var json = Encoding.UTF8.GetString(buffer, 0, result.Count);
 
             // rere A2-001: 本流 ProcessMessage 同様に MaxDepth=32 でガード (defense-in-depth)。
@@ -389,7 +390,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
 
     // HTTP応答前の障害はStatusCodeがnullになるため、内部の通信例外から原因を判別する。
     // OS依存の例外メッセージには依存せず、元例外は呼び出し元で詳細ログ用に保持する。
-    private static string DescribeConnectionError(Exception error)
+    internal static string DescribeConnectionError(Exception error)
     {
         for (Exception? cause = error; cause is not null; cause = cause.InnerException)
         {
@@ -512,10 +513,8 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
         _ws.Options.KeepAliveTimeout = TimeSpan.FromSeconds(30);
         _ws.Options.SetRequestHeader("Authorization", $"Bearer {_settings.ApiKey}");
 
-        var uri = new Uri($"{_settings.Endpoint}?model={Uri.EscapeDataString(_settings.Model)}");
-
         // スキーム + ホスト両方を検証（settings.json 改竄で API キーを攻撃者サーバに送る経路を塞ぐ）。
-        ValidateEndpoint(uri);
+        var uri = BuildValidatedUri(_settings);
 
         try
         {
@@ -543,7 +542,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
             // `ex is OpenAIApiException apiEx && apiEx.IsFatal` 分岐に入らず、
             // 致命エラーバナー (ErrorBannerMessage) が更新されなかった。
             // 401/403 は OpenAIApiException(InvalidApiKey / Forbidden) として投げ直して、
-            // server error event 経由 (L797) と同じバナー表示インフラに乗せる。
+            // server error event 経由 (ProcessMessage の error 処理) と同じバナー表示インフラに乗せる。
             var statusCode = httpEx.StatusCode;
             var kind = statusCode switch
             {
@@ -674,7 +673,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
                 jsonWriter.WriteEndObject();
                 await jsonWriter.FlushAsync(ct).ConfigureAwait(false);
 
-                // v1.0.26: SendCommit() (別 task 経由) との WebSocket SendAsync 競合を排他制御。
+                // WebSocket.SendAsync の同時 in-flight を 1 件に保つ排他 (将来の別送信経路への備え)。
                 await _wsSendLock.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
@@ -722,7 +721,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
         {
             while (!ct.IsCancellationRequested && ReferenceEquals(ws, _ws) && ws.State == WebSocketState.Open)
             {
-                var result = await ws.ReceiveAsync(buffer, ct).ConfigureAwait(false);
+                var result = await ws.ReceiveAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
                 // 切断・再接続と競合した旧セッションの受信は新しい出力へ流さない。
                 if (ct.IsCancellationRequested || !ReferenceEquals(ws, _ws)) break;
 
@@ -1099,11 +1098,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
                     await CleanupAsync().ConfigureAwait(false);
 
                     _cts = new CancellationTokenSource();
-                    _sendChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(SendChannelCapacity)
-                    {
-                        FullMode = BoundedChannelFullMode.DropOldest,
-                        SingleReader = true
-                    });
+                    _sendChannel = CreateSendChannel();
 
                     await ConnectWebSocketAsync(_cts.Token).ConfigureAwait(false);
                 }

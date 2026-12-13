@@ -3,15 +3,15 @@ using RealTimeTranslator.Core.Models;
 namespace RealTimeTranslator.Core.Interfaces;
 
 /// <summary>
-/// OpenAI Realtime Translation API の字幕クライアントと検証用実装の境界。
+/// 字幕翻訳クライアント (OpenAI Realtime Translation / Gemini Live) と検証用実装の境界。
 /// </summary>
 public interface IRealtimeTranscriber : IAsyncDisposable, IDisposable
 {
     ConnectionState State { get; }
 
     /// <summary>
-    /// OpenAI へ送信する mono PCM16 音声のサンプルレート (Hz)。
-    /// 24 kHz の送信音声形式をパイプラインと共有する。
+    /// 接続先へ送信する mono PCM16 音声のサンプルレート (Hz)。
+    /// OpenAI は 24 kHz、Gemini Live は 16 kHz。パイプラインは開始時にこの値で送信用リサンプラを作る。
     /// </summary>
     int InputSampleRate { get; }
 
@@ -23,7 +23,7 @@ public interface IRealtimeTranscriber : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// 接続中セッションで <see cref="SendAudio"/> 経由で実際にサーバーへ送られた
-    /// PCM16 サンプル数 (24kHz 換算) の累積。 統計表示・cost 概算・自動 Pause 判定に使う。
+    /// PCM16 サンプル数 (送信レートによらず 24kHz 換算) の累積。 統計表示・cost 概算・自動 Pause 判定に使う。
     /// セッションをまたぐと <see cref="ConnectAsync"/> 内でリセットされる。
     /// </summary>
     long TotalAudioInputSamples24kHz { get; }

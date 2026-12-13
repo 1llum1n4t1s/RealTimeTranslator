@@ -4,7 +4,6 @@ using NAudio.Wave.SampleProviders;
 
 using RealTimeTranslator.Core.Interfaces;
 using RealTimeTranslator.Core.Models;
-using RealTimeTranslator.Core.Services;
 
 using System.Buffers;
 using System.Diagnostics;
@@ -34,7 +33,6 @@ public class AudioCaptureService : IAudioCaptureService
     private readonly System.Threading.Lock _bufferLock = new();
     private bool _isCapturing;
     private volatile bool _isDisposed;
-    private int _targetProcessId;
 
     // pipeline の停止期限後もネイティブ停止は継続する。参照の生成から破棄までを
     // 同じゲートで囲み、旧停止が新しい recorder の所有権を消さないようにする。
@@ -51,11 +49,6 @@ public class AudioCaptureService : IAudioCaptureService
     /// キャプチャ中かどうか
     /// </summary>
     public bool IsCapturing => _isCapturing;
-
-    /// <summary>
-    /// 今回のキャプチャ開始以降、無音でないデータを一度でも受信したか
-    /// </summary>
-    public bool HasReceivedNonSilentDataSinceStart => _hasReceivedNonSilentDataSinceStart;
 
     /// <summary>
     /// 音声データが利用可能になったときに発火するイベント
@@ -130,51 +123,6 @@ public class AudioCaptureService : IAudioCaptureService
     }
 
     /// <summary>
-    /// 指定したプロセスIDの音声キャプチャを開始（同期版）
-    /// </summary>
-    public void StartCapture(int processId)
-    {
-        if (processId <= 0)
-            throw new ArgumentOutOfRangeException(nameof(processId), "プロセスIDは正の値で指定してください。");
-
-        ObjectDisposedException.ThrowIf(_isDisposed, this);
-        if (!_captureLifecycleGate.Wait(0))
-            throw new InvalidOperationException("音声キャプチャの開始・停止処理が完了していません。");
-        try
-        {
-            ObjectDisposedException.ThrowIf(_isDisposed, this);
-            if (_isStopping)
-                throw new InvalidOperationException("音声キャプチャの停止処理が完了していません。");
-
-            CleanupCapture();
-            _isCapturing = false;
-            _targetProcessId = processId;
-            _audioBuffer.Clear();
-
-            _capture = _createRecorder(_targetProcessId, CancellationToken.None)
-                .GetAwaiter().GetResult();
-            ObjectDisposedException.ThrowIf(_isDisposed, this);
-            if (_isStopping)
-                throw new InvalidOperationException("音声キャプチャの停止が要求されました。");
-            AttachCaptureEvents();
-            StartRecorderAsync(_capture, CancellationToken.None).GetAwaiter().GetResult();
-            ObjectDisposedException.ThrowIf(_isDisposed, this);
-            if (_isStopping)
-                throw new InvalidOperationException("音声キャプチャの停止が要求されました。");
-            _isCapturing = true;
-        }
-        catch
-        {
-            CleanupCapture();
-            throw;
-        }
-        finally
-        {
-            _captureLifecycleGate.Release();
-        }
-    }
-
-    /// <summary>
     /// 指定したプロセスIDの音声キャプチャを開始（リトライ付き）
     /// WasapiRecorderBuilder を使用してプロセス単位のキャプチャを実現
     /// </summary>
@@ -217,7 +165,6 @@ public class AudioCaptureService : IAudioCaptureService
         CleanupCapture();
         _isCapturing = false;
 
-        _targetProcessId = processId;
         _audioBuffer.Clear();
         _hasReceivedNonSilentDataSinceStart = false;
         _loggedPlaceholderWarning = false;
@@ -450,8 +397,8 @@ public class AudioCaptureService : IAudioCaptureService
         }
 
         // NAudio の内部バッファは再利用されるため即コピーしてから扱う。
-        // ArrayPool 借用で Gen0 ヒープ通過量を削減 (このメソッドは ~100ms ごとに発火、
-        // 48kHz/2ch/float32 = 38.4 KB/call * 10 calls/sec = 385 KB/s = 約 685 MB/30min)。
+        // ArrayPool 借用で Gen0 ヒープ通過量を削減 (このメソッドは Process Loopback のバッファ長 20 ms ごとに発火、
+        // 48kHz/2ch/PCM16 = 3.84 KB/call * 50 calls/sec = 192 KB/s)。
         // Rent は要求以上のサイズを返すため、 サイズ参照箇所は必ず buffer.Length を使う。
         var bytesRecorded = buffer.Length;
         var bufferCopy = ArrayPool<byte>.Shared.Rent(bytesRecorded);

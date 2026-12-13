@@ -6,7 +6,7 @@ namespace RealTimeTranslator.Core.Interfaces;
 /// 翻訳ログを永続化 / 読み戻すサービス。
 ///
 /// 設計方針:
-/// - 永続化先は %APPDATA%/Roaming/RealTimeTranslator/logs/translations/TranslationLog_yyyyMMdd.tsv (日付別ローテーション)
+/// - 永続化先は %APPDATA%/RealTimeTranslator/logs/translations/TranslationLog_yyyyMMdd.tsv (日付別ローテーション)
 /// - Velopack 自動更新で消えない位置 (Roaming AppData) を採用
 /// - 既存 LoggerService (SuperLightLogger) とは分離して、 翻訳ログ専用のシンプルな TSV 書き込みに特化
 /// - 確定字幕 1 件ごとに <see cref="Append"/> で書き込み (UI スレッドをブロックしない fire-and-forget)

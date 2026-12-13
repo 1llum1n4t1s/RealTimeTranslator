@@ -89,7 +89,7 @@ rere レビュー Agent F (Day-2 Ops) で提案された予防策:
 2. **起動 self-test**: アプリ起動時に DI 構築失敗 / WS 接続初回失敗連続 N 回などを検出して
    「safe mode 起動 + 過去版ダウングレード手順表示」
 3. **AllowDowngrade 機構**: Velopack の AllowDowngrade を UI ボタンから一時有効化
-4. **Authenticode 署名**: 配信物の改竄検知 (rere A3-003 議題化、 別途検討)
+4. **Authenticode 署名**: 実装済み。アプリとインストーラは Sigilune (`scripts/Sigilune.Common.ps1` 経由、`scripts/release-local.ps1` が呼び出す) が Certum SimplySign のクラウド鍵で署名し、署名後に有効性・署名者・タイムスタンプを検証する
 
 ## 5. 過去のインシデント記録
 

@@ -79,18 +79,13 @@ public class BackgroundColorRoundTripTests
     }
 
     [TestMethod]
-    public void ComposeArgbHex_EmptyInput_FallbacksToBlack()
+    [DataRow("", 50, "#80000000", DisplayName = "空入力")]
+    // 5 桁 (#RRGGB) は不正、 #000000 にフォールバック
+    [DataRow("#ABCDE", 100, "#FF000000", DisplayName = "桁数不正")]
+    public void ComposeArgbHex_InvalidRgb_FallbacksToBlack(string rgb, int opacity, string expected)
     {
-        var result = SettingsViewModel.ComposeArgbHex(string.Empty, 50);
-        Assert.AreEqual("#80000000", result);
-    }
-
-    [TestMethod]
-    public void ComposeArgbHex_MalformedLength_FallbacksToBlack()
-    {
-        // 5 桁 (#RRGGB) は不正、 #000000 にフォールバック
-        var result = SettingsViewModel.ComposeArgbHex("#ABCDE", 100);
-        Assert.AreEqual("#FF000000", result);
+        var result = SettingsViewModel.ComposeArgbHex(rgb, opacity);
+        Assert.AreEqual(expected, result);
     }
 
     [TestMethod]
@@ -143,27 +138,14 @@ public class BackgroundColorRoundTripTests
     }
 
     [TestMethod]
-    public void SplitArgbToRgbAndOpacity_EmptyInput_FallbacksToBlack50()
+    [DataRow("", DisplayName = "空入力")]
+    // 7 桁 (不正) はフォールバック
+    [DataRow("#1234567", DisplayName = "桁数不正")]
+    // 先頭 2 桁が hex でない (GG = 非 hex) → fallback
+    [DataRow("#GG000000", DisplayName = "alpha が非 hex")]
+    public void SplitArgbToRgbAndOpacity_InvalidInput_FallbacksToBlack50(string argb)
     {
-        var (rgb, pct) = SettingsViewModel.SplitArgbToRgbAndOpacity(string.Empty);
-        Assert.AreEqual("#000000", rgb);
-        Assert.AreEqual(50, pct);
-    }
-
-    [TestMethod]
-    public void SplitArgbToRgbAndOpacity_MalformedLength_FallbacksToBlack50()
-    {
-        // 7 桁 (不正) はフォールバック
-        var (rgb, pct) = SettingsViewModel.SplitArgbToRgbAndOpacity("#1234567");
-        Assert.AreEqual("#000000", rgb);
-        Assert.AreEqual(50, pct);
-    }
-
-    [TestMethod]
-    public void SplitArgbToRgbAndOpacity_NonHexAlpha_FallbacksToBlack50()
-    {
-        // 先頭 2 桁が hex でない (GG = 非 hex) → fallback
-        var (rgb, pct) = SettingsViewModel.SplitArgbToRgbAndOpacity("#GG000000");
+        var (rgb, pct) = SettingsViewModel.SplitArgbToRgbAndOpacity(argb);
         Assert.AreEqual("#000000", rgb);
         Assert.AreEqual(50, pct);
     }

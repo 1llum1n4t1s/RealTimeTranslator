@@ -20,7 +20,13 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     private static readonly TimeSpan DeltaThrottle = TimeSpan.FromMilliseconds(20);
 
     private readonly IAudioCaptureService _audioCaptureService;
-    private readonly IRealtimeTranscriber _client;
+    // 現セッションのアクティブな字幕クライアント。 StartCoreAsync (_startStopLock 内) で確定し、 実行中は差し替えない。
+    // 開始前は OpenAI クライアント。 非アクティブな client のイベントは購読ラムダで破棄する。
+    private volatile IRealtimeTranscriber _client;
+    private readonly IRealtimeTranscriber _openAiClient;
+    private readonly IGeminiLiveTranscriber? _geminiClient;
+    private readonly ClientSubscription _openAiSubscription;
+    private readonly ClientSubscription? _geminiSubscription;
     // 分割閾値・無音 padding・コスト計算用モデル名は Start 時に固定し、走行中の設定変更を反映しない。
     private int _activeMaxPartialChars;
     private int _activeSilencePaddingMs;
@@ -144,7 +150,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
 
     // ⭐ 並列 2 系統ストリーミングリサンプラ (v1.0.36 設計):
     //   _vadResampler  (48k→16k): VAD 判定用 (FireRed の 32ms アダプター 16kHz/512sample 固定仕様)
-    //   _sendResampler (48k→24k): OpenAI 送信用 (24kHz/mono PCM16、 Nyquist 12kHz 確保)
+    //   _sendResampler (48k→送信レート): 送信用 (OpenAI 24kHz / Gemini 16kHz、 mono PCM16。 OpenAI は Nyquist 12kHz 確保)
     //
     // 経緯:
     //   v1.0.23-26 は並列 2 系統 → v1.0.27〜v1.0.35 は 1 系統二段 (`48k→16k→24k`) に統合
@@ -161,22 +167,36 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     //
     // 両リサンプラは LatencyMargin を時間ベース (4ms) に揃えてあり、 16k 512sample = 24k 768sample
     // = 同じ 32ms フレームとして時間同期できる (= フレームペア化可能)。
-    private readonly StreamingResampler _vadResampler = new(48000, 16000);
-    private readonly StreamingResampler _sendResampler = new(48000, 24000);
+    // 送信形式 (OpenAI へ送る mono PCM16 のサンプルレート) と、 VAD と送信を時間同期させる 1 フレームの長さ。
+    // IRealtimeTranscriber.InputSampleRate の契約、 送信用リサンプラ、 デバッグ録音の WAV ヘッダーが
+    // この値を共有する (コストは client が 24 kHz 換算したサンプル数で集計する)。
+    // 送信レートは接続先で決まる (OpenAI 24 kHz / Gemini 16 kHz)。StartCoreAsync が確定したクライアントの
+    // InputSampleRate をセッション値として保持し、実行中は差し替えない。開始前 (テスト直呼び出し) は OpenAI 既定値。
+    private const int DefaultSendSampleRate = 24000;
+    // 32 ms フレーム = 16 kHz で 512 サンプル (VAD) = 24 kHz で 768 サンプル / 16 kHz で 512 サンプル (送信)。
+    private const int VadFrameMs = 32;
+    // 統計・コストは送信レートによらず 24 kHz 換算のサンプル数 (IRealtimeTranscriber.TotalAudioInputSamples24kHz) で受け取る。
+    private const int StatsSampleRate = 24000;
+    private int _activeSendSampleRate = DefaultSendSampleRate;
+    private int _activeSendFrameSamples = DefaultSendSampleRate * VadFrameMs / 1000;
+    private TranslationProvider _activeProvider = TranslationProvider.OpenAI;
 
-    // ───────── 入力プリプロセス DSP (v1.0.30 新規。 v1.0.32 / v1.0.36 / v1.0.40 で段を削り、 現在は InputGain の 1 段だけ) ─────────
-    // WASAPI 48kHz mono float32 を受け取った直後・リサンプル前に挟まる前処理。
+    private readonly StreamingResampler _vadResampler = new(48000, 16000);
+    private StreamingResampler _sendResampler = new(48000, DefaultSendSampleRate);
+
+    // ───────── 入力ゲイン (v1.0.30 新規。 v1.0.32 / v1.0.36 / v1.0.40 で他の段を削り、 現在は InputGain の 1 段だけ) ─────────
+    // WASAPI 48kHz mono float32 を受け取った直後・リサンプル前に掛けるゲイン。
     // InputGainDb=0 がデフォルトで、 そのときは完全 bypass 動作 (v1.0.29 以前と同一)。
     // 信号フロー: WASAPI → [InputGain] → _vadResampler / _sendResampler →...
     // (AntiClipLimiter は v1.0.40 で削除済み。 クリップを防ぐ自動保護は無い)
-    // 詳細は InputGainStage の XML doc を参照。
+    // 状態を持たないのでセッション開始時のリセットは不要。 詳細は InputGainStage の XML doc を参照。
     private readonly InputGainStage _inputGain = new(0f);
     // レベルメーター用: ゲイン適用後のピーク振幅を ~50ms スロットルで UI へ通知する状態。
     private DateTime _lastLevelEmitUtc = DateTime.MinValue;
     private float _levelPeakAccum;
     private static readonly TimeSpan LevelEmitInterval = TimeSpan.FromMilliseconds(50);
     // 16kHz / 32ms = 512 samples ごとに切り出すための VAD用 accumulator。
-    // 24kHz / 32ms = 768 samples ごとに切り出すための送信用 accumulator (同じ時間区間に対応)。
+    // 送信レート (24kHz なら 768 / 16kHz なら 512 samples = 32ms) ごとに切り出すための送信用 accumulator (同じ時間区間に対応)。
     private float[]? _frameAccumulator;
     private int _frameAccumulatorLen;
     private float[]? _frameAccumulator24k;
@@ -192,7 +212,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     // Silence → InSpeech 遷移でリセット (DateTime.MinValue)。
     // ARC Raiders 等で OpenAI server が delta を保留する問題への client 側対策 (2026-05-24)。
     private DateTime _silenceStartUtc = DateTime.MinValue;
-    // 無音 PCM 送信に使い回すフレームバッファ (24kHz/mono PCM16、 768 sample = 1536 bytes)。
+    // 無音 PCM 送信に使い回すフレームバッファ (送信レートの mono PCM16 32ms 分。 24kHz なら 768 sample = 1536 bytes)。
     // 毎フレーム new するのを避けるため _silencePaddingPcm16 でキャッシュ。 中身はずっとゼロ。
     private byte[]? _silencePaddingPcm16;
     // 自動 Pause 判定用 (最後に speech と判定された時刻)。
@@ -242,9 +262,12 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         IOptionsMonitor<AppSettings> settingsMonitor,
         ISettingsService settingsService,
         IVoiceActivityDetector vad,
-        IDebugAudioRecorder? debugAudioRecorder = null)
+        IDebugAudioRecorder? debugAudioRecorder = null,
+        IGeminiLiveTranscriber? geminiTranscriber = null)
     {
         _audioCaptureService = audioCaptureService;
+        _openAiClient = transcriber;
+        _geminiClient = geminiTranscriber;
         _client = transcriber;
         _settingsMonitor = settingsMonitor;
         _settingsService = settingsService;
@@ -258,16 +281,50 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         _throttleTimer = new Timer(OnThrottleTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
         _idleFinalizeTimer = new Timer(OnIdleFinalizeTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
 
-        _client.TranscriptDeltaReceived += OnTranscriptDelta;
-        _client.TranscriptCompleted += OnTranscriptCompleted;
-        _client.ErrorReceived += OnClientError;
-        _client.StateChanged += OnConnectionStateChanged;
+        // client ごとのラムダで購読し、 アクティブな client のイベントだけを処理する。
+        _openAiSubscription = new ClientSubscription(this, _openAiClient);
+        if (_geminiClient is not null)
+            _geminiSubscription = new ClientSubscription(this, _geminiClient);
 
         // 翻訳開始後にデバッグ録音 (WAV 保存) を ON/OFF しても即反映されるよう設定変更を購読する。
         // 走行中なら SyncDebugRecording が録音セッションを開始/停止する (非走行中は no-op)。
         _settingsChangeSubscription = _settingsMonitor.OnChange((_, _) => SyncDebugRecording());
     }
 
+
+    /// <summary>
+    /// client のイベントを購読し、 アクティブな client (<see cref="_client"/>) と同一の場合だけ pipeline へ渡す。
+    /// 非アクティブな provider の遅延イベント・再接続通知が字幕状態へ混入しないようにする。
+    /// </summary>
+    private sealed class ClientSubscription : IDisposable
+    {
+        private readonly IRealtimeTranscriber _source;
+        private readonly Action<string> _delta;
+        private readonly Action<string> _completed;
+        private readonly Action<Exception> _error;
+        private readonly Action<ConnectionState> _state;
+
+        public ClientSubscription(TranslationPipelineService owner, IRealtimeTranscriber source)
+        {
+            _source = source;
+            _delta = text => { if (ReferenceEquals(owner._client, source)) owner.OnTranscriptDelta(text); };
+            _completed = text => { if (ReferenceEquals(owner._client, source)) owner.OnTranscriptCompleted(text); };
+            _error = ex => { if (ReferenceEquals(owner._client, source)) owner.OnClientError(ex); };
+            _state = state => { if (ReferenceEquals(owner._client, source)) owner.OnConnectionStateChanged(state); };
+            source.TranscriptDeltaReceived += _delta;
+            source.TranscriptCompleted += _completed;
+            source.ErrorReceived += _error;
+            source.StateChanged += _state;
+        }
+
+        public void Dispose()
+        {
+            _source.TranscriptDeltaReceived -= _delta;
+            _source.TranscriptCompleted -= _completed;
+            _source.ErrorReceived -= _error;
+            _source.StateChanged -= _state;
+        }
+    }
 
     public async Task StartAsync(CancellationToken token)
     {
@@ -325,14 +382,38 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         _activeDeltaIdleFinalizeMs = ResolveIdleFinalizeMs(freshSettings.DeltaIdleFinalizeMs, freshSettings.SilencePaddingMs);
         _activeModelForCost = freshSettings.Model;
 
-        if (string.IsNullOrWhiteSpace(freshSettings.ApiKey))
+        // プロバイダーは開始時に確定し、 実行中の設定変更では差し替えない。
+        var provider = appSettings.SubtitleProvider;
+        if (provider == TranslationProvider.Gemini && _geminiClient is null)
         {
-            var ex = new InvalidOperationException("OpenAI APIキーが設定されていません。設定画面でキーを入力してください。");
+            var ex = new InvalidOperationException("Gemini Live クライアントが利用できません。OpenAI を選択するか、アプリを再インストールしてください。");
             ErrorOccurred?.Invoke(this, ex);
             throw ex;
         }
 
-        Logger.Info($"翻訳パイプライン開始 (OutputLanguage='{freshSettings.OutputLanguage}', Model='{_activeModelForCost}')");
+        var geminiSettings = appSettings.Gemini;
+        var apiKeyMissing = provider == TranslationProvider.Gemini
+            ? string.IsNullOrWhiteSpace(geminiSettings.ApiKey)
+            : string.IsNullOrWhiteSpace(freshSettings.ApiKey);
+        if (apiKeyMissing)
+        {
+            var ex = new InvalidOperationException(provider == TranslationProvider.Gemini
+                ? "Gemini APIキーが設定されていません。設定画面でキーを入力してください。"
+                : "OpenAI APIキーが設定されていません。設定画面でキーを入力してください。");
+            ErrorOccurred?.Invoke(this, ex);
+            throw ex;
+        }
+
+        // アクティブ client と送信レートをセッション値として確定する (VAD / 無音 padding / デバッグ録音 / コストが共有)。
+        IRealtimeTranscriber activeClient = provider == TranslationProvider.Gemini ? _geminiClient! : _openAiClient;
+        int sendRate = activeClient.InputSampleRate > 0 ? activeClient.InputSampleRate : DefaultSendSampleRate;
+        _activeProvider = provider;
+        _activeSendSampleRate = sendRate;
+        _activeSendFrameSamples = sendRate * VadFrameMs / 1000;
+        _sendResampler = new StreamingResampler(48000, sendRate);
+        _client = activeClient;
+
+        Logger.Info($"翻訳パイプライン開始 (Provider={provider}, OutputLanguage='{freshSettings.OutputLanguage}', Model='{(provider == TranslationProvider.Gemini ? "gemini-live" : _activeModelForCost)}', SendRate={sendRate}Hz)");
 
         // 前セッションの累積 transcript / SegmentId をリセットしないと、 再 Start 時に
         // 「前回 done で確定したテキストを prefix として保持」した状態から始まり、
@@ -340,22 +421,31 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         lock (_textLock)
         {
             _acceptingSubtitles = true;
-            _lastFinalizedTranscript.Clear();
-            _accumulatedText.Clear();
-            _recentEmittedSentences.Clear();
-            _currentSegmentId = Guid.NewGuid().ToString();
-            _lastEmitTime = DateTime.MinValue;
-            _hasPendingDelta = false;
-            ScheduleIdleFinalize();
+            ResetSubtitleStateLocked();
         }
 
         // クライアントも接続時の設定をコピーし、再接続へ走行中の変更を混ぜない。
-        await _client.ConnectAsync(freshSettings, token).ConfigureAwait(false);
+        if (provider == TranslationProvider.Gemini)
+        {
+            // 言語・再接続は字幕パイプライン共通値 (OpenAIRealtime) を使い、 エコー指定だけ Gemini 設定を使う。
+            var options = new GeminiLiveConnectionOptions(
+                geminiSettings.ApiKey,
+                freshSettings.OutputLanguage,
+                geminiSettings.EchoTargetLanguage,
+                freshSettings.ReconnectDelayMs,
+                freshSettings.MaxReconnectAttempts);
+            await _geminiClient!.ConnectAsync(options, token).ConfigureAwait(false);
+        }
+        else
+        {
+            await _openAiClient.ConnectAsync(freshSettings, token).ConfigureAwait(false);
+        }
 
         // WASAPI コールバックスレッドで重い変換を行うと audio glitch の原因になるため、
         // Channel に raw float[] を投入だけして変換は専用タスクで行う。
-        // 容量 15: 1 chunk ≒ 80ms 想定で約 1.2 秒分のバッファ。
-        // 送信チャンネル (30) と合わせて合計 ~3.6 秒の最大パイプライン遅延に抑える。
+        // 容量 15: 入力 1 chunk = 100ms (AudioCaptureService.AudioChunkDurationMs) で約 1.5 秒分のバッファ。
+        // 送信チャンネル (OpenAIRealtimeClient の SendChannelCapacity = 30 件。 VAD 経路は 32ms フレーム、
+        // VAD 無効時は 100ms chunk 単位) と合わせて、 最大パイプライン遅延を数秒以内に抑える。
         // VAD 処理 (~1ms/frame) や GC pause (~10ms) に対して十分な余裕がある。
         _audioInputChannel = Channel.CreateBounded<float[]>(new BoundedChannelOptions(15)
         {
@@ -369,23 +459,15 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         // VAD ゲート初期化 (新セッション開始時に状態を完全リセット)。
         // 旧セッションの hidden state / preroll が残っていると、 開始直後の判定が
         // ブレるので必ずここで初期化する。
-        _vad.Reset();
+        ResetVadGateState();
         // 2 系統リサンプラのフィルタ状態 + 未消費入力を完全クリア (前セッションの残響を持ち越さない)。
         _vadResampler.Reset();
         _sendResampler.Reset();
         // VAD 切替検知の基準値を初期化 (B1-001 / D-I3 対応)。 起動直後の不要 Reset を避ける。
         _lastEnableVad = _settingsMonitor.CurrentValue.AudioCapture.EnableVad;
-        // 入力プリプロセス DSP の envelope follower を同様にクリア
-        // (前セッション末尾の大音量に追従していた gain が新セッションに漏れないように)。
-        _inputGain.Reset();
-        _preRollBuffer.Clear();
-        _vadState = VadState.Silence;
-        _hangoverFramesRemaining = 0;
-        _silenceStartUtc = DateTime.MinValue;
+        // フレーム蓄積配列は次の処理で作り直す (VAD 切替ではサイズ不変なので配列は再利用する)。
         _frameAccumulator = null;
-        _frameAccumulatorLen = 0;
         _frameAccumulator24k = null;
-        _frameAccumulator24kLen = 0;
         // 次セッションの無音 padding バッファは最初のフレームで作り直す。
         _silencePaddingPcm16 = null;
         _skippedSecondsByVad = 0;
@@ -571,7 +653,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         await WaitForSubtitleNotificationsAsync(notificationScope).ConfigureAwait(false);
 
         // ⭐ rere P2 F-7: セッション統計を確実にログに残し、 NW 詰まり指標を可視化。
-        // DroppedAudioChunkCount はキャプチャ → API 送信の Channel<byte[]>(100) で
+        // DroppedAudioChunkCount はキャプチャ → API 送信の Channel<byte[]>(30) で
         // BoundedChannelFullMode.DropOldest によって捨てられた音声チャンク累計。
         // 「字幕が抜ける」報告時に「ローカル NW 詰まりか OpenAI 側遅延か」を切り分ける。
         Logger.Info($"セッション統計: DroppedAudioChunks={_client.DroppedAudioChunkCount} 完結文emit={Interlocked.Read(ref _completedEmitCount)} partial emit={Interlocked.Read(ref _partialEmitCount)}");
@@ -591,7 +673,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
 
         // WASAPI コールバックスレッド（MMCSS）で重い処理を行うと音声バッファが overflow して
         // audio glitch / Silent パケット化を起こすため、Channel に投入するだけで即座に戻る。
-        // BoundedChannel(25, DropOldest) で詰まり時は古いものを捨てる（再接続復帰後は新しい音声を優先）。
+        // BoundedChannel(15, DropOldest) で詰まり時は古いものを捨てる（再接続復帰後は新しい音声を優先）。
         _audioInputChannel?.Writer.TryWrite(e.AudioData);
     }
 
@@ -617,13 +699,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                     {
                         // VAD 無効パスで進まない判定用リサンプラの古い履歴をリセットする。
                         _vadResampler.Reset();
-                        _vad.Reset();
-                        _preRollBuffer.Clear();
-                        _vadState = VadState.Silence;
-                        _hangoverFramesRemaining = 0;
-                        _silenceStartUtc = DateTime.MinValue;
-                        _frameAccumulatorLen = 0;
-                        _frameAccumulator24kLen = 0;
+                        ResetVadGateState();
                         _lastEnableVad = audioCaptureSettings.EnableVad;
                     }
 
@@ -726,17 +802,14 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                     {
                         // 類似重複抑制: Translation API が重複音声セグメントを再翻訳した際の
                         // 近似テキスト (例: "実は" が有無だけ異なる文) を抑制する。
-                        if (!IsSimilarToRecentEmission(sentence, out var bigrams))
+                        if (TryFinalizeSentenceLocked(sentence, out var sentenceSegmentId))
                         {
-                            (completedSentences ??= new()).Add((_currentSegmentId, sentence));
-                            RecordEmission(sentence, bigrams);
+                            (completedSentences ??= new()).Add((sentenceSegmentId, sentence));
                         }
                         else
                         {
-                            Logger.Info($"OnTranscriptDelta: 類似重複抑制 SegmentId={ShortSegmentId(_currentSegmentId)} 内容='{TruncateForLog(sentence)}'");
+                            Logger.Info($"OnTranscriptDelta: 類似重複抑制 SegmentId={ShortSegmentId(sentenceSegmentId)} 内容='{TruncateForLog(sentence)}'");
                         }
-                        _currentSegmentId = Guid.NewGuid().ToString();
-                        _lastFinalizedTranscript.Append(sentence);
                     }
                     start = i + 1;
                 }
@@ -753,14 +826,13 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
             // 「ベン・ウォルターズでさえ、...限度がある。」を 3 連続抑制してから「言い...」と続き、
             // 字幕として「同じ翻訳が複数 SegmentId で重複表示」される状態だった)。
             //
-            // D-7 fallback 経路 (下の while ループ) は line 653 で常時 Remove しているため
+            // D-7 fallback 経路 (下の while ループ) は抑制の有無にかかわらず常に Remove しているため
             // 同型バグなし。 本ブロックを D-7 と同じ流儀に揃える。
             if (start > 0)
             {
                 _accumulatedText.Remove(0, start);
                 _lastEmitTime = DateTime.UtcNow;
-                _hasPendingDelta = false;
-                _throttleTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                CancelPendingPartialEmitLocked();
                 emitPartial = _accumulatedText.Length > 0;
             }
             else
@@ -782,7 +854,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
             // 句点を一切入れない server 出力 (ARC Raiders のセリフ等で 2026-05-24 実機観測) で
             // partial が永遠に伸び続けて「育ちすぎて途切れない」UX 破綻を防ぐ最終安全弁。
             // 完結文 emit の後に判定するため、 既に句点で切れている trailing 部分のみが対象。
-            // _cachedRealtimeSettings.MaxPartialChars (default 80) 文字を超えたら強制分割。
+            // _activeMaxPartialChars (設定 MaxPartialChars、 default 50) 文字に達したら強制分割。
             //
             // while ループ化の理由: 1 delta で巨大な (例: 100,000 文字) テキストが流れ込んだ場合、
             // 1 回切るだけだと残り 99,920 文字が partial として残り「育ちすぎる」問題が残存する。
@@ -816,22 +888,18 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                     continue;
                 }
 
-                if (!IsSimilarToRecentEmission(forcedSentence, out var forcedBigrams))
+                if (TryFinalizeSentenceLocked(forcedSentence, out var forcedSegmentId))
                 {
-                    (completedSentences ??= new()).Add((_currentSegmentId, forcedSentence));
-                    RecordEmission(forcedSentence, forcedBigrams);
-                    Logger.Info($"D-7 fallback: 句点なし {forcedSentence.Length} 文字超過 (>= {maxChars}) のため強制分割。 SegmentId={ShortSegmentId(_currentSegmentId)} 末尾='{TruncateForLog(forcedSentence)}'");
+                    (completedSentences ??= new()).Add((forcedSegmentId, forcedSentence));
+                    Logger.Info($"D-7 fallback: 句点なし {forcedSentence.Length} 文字超過 (>= {maxChars}) のため強制分割。 SegmentId={ShortSegmentId(forcedSegmentId)} 末尾='{TruncateForLog(forcedSentence)}'");
                 }
                 else
                 {
-                    Logger.Info($"D-7 fallback (類似重複抑制): SegmentId={ShortSegmentId(_currentSegmentId)} 内容='{TruncateForLog(forcedSentence)}'");
+                    Logger.Info($"D-7 fallback (類似重複抑制): SegmentId={ShortSegmentId(forcedSegmentId)} 内容='{TruncateForLog(forcedSentence)}'");
                 }
-                _currentSegmentId = Guid.NewGuid().ToString();
-                _lastFinalizedTranscript.Append(forcedSentence);
                 _accumulatedText.Remove(0, splitIdx);
                 _lastEmitTime = DateTime.UtcNow;
-                _hasPendingDelta = false;
-                _throttleTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                CancelPendingPartialEmitLocked();
                 emitPartial = _accumulatedText.Length > 0;
             }
 
@@ -1055,6 +1123,68 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     }
 
     /// <summary>
+    /// 文を確定として扱う共通処理。 類似重複抑制の判定、 emit 対象なら直近履歴への記録、
+    /// 抑制・emit どちらでも SegmentId の回転と確定累積 (<see cref="_lastFinalizedTranscript"/>) への追記を行う。
+    /// 抑制時も累積へ追記するのは、 サーバー transcript が抑制文も含めて累積され、
+    /// 後続 done の prefix 比較が崩れないようにするため。
+    /// 通知の組み立て・ログ文言・累積テキストの削除は呼び出し側の責務。
+    /// <para>⚠️ <see cref="_textLock"/> を保持した状態で呼ぶこと。</para>
+    /// </summary>
+    /// <param name="sentence">確定する文 (空白のみでないこと)。</param>
+    /// <param name="segmentId">この文に割り当てる SegmentId (回転前の値)。</param>
+    /// <returns>emit すべきなら true、 類似重複として抑制するなら false。</returns>
+    private bool TryFinalizeSentenceLocked(string sentence, out string segmentId)
+    {
+        Debug.Assert(_textLock.IsHeldByCurrentThread);
+        segmentId = _currentSegmentId;
+        bool shouldEmit = !IsSimilarToRecentEmission(sentence, out var bigrams);
+        if (shouldEmit) RecordEmission(sentence, bigrams);
+        _currentSegmentId = Guid.NewGuid().ToString();
+        _lastFinalizedTranscript.Append(sentence);
+        return shouldEmit;
+    }
+
+    /// <summary>
+    /// 保留中の partial 再 emit (スロットルタイマー) を取り消す。
+    /// <para>⚠️ <see cref="_textLock"/> を保持した状態で呼ぶこと。</para>
+    /// </summary>
+    private void CancelPendingPartialEmitLocked()
+    {
+        Debug.Assert(_textLock.IsHeldByCurrentThread);
+        _hasPendingDelta = false;
+        _throttleTimer.Change(Timeout.Infinite, Timeout.Infinite);
+    }
+
+    /// <summary>
+    /// 未確定テキストを破棄し、 partial の再 emit 状態 (最終 emit 時刻・保留 delta・スロットル) を初期化する。
+    /// アイドル確定タイマー・SegmentId・確定累積には触れない (必要な呼び出し側が別途行う)。
+    /// <para>⚠️ <see cref="_textLock"/> を保持した状態で呼ぶこと。</para>
+    /// </summary>
+    private void ResetUnconfirmedTextLocked()
+    {
+        Debug.Assert(_textLock.IsHeldByCurrentThread);
+        _accumulatedText.Clear();
+        _lastEmitTime = DateTime.MinValue;
+        CancelPendingPartialEmitLocked();
+    }
+
+    /// <summary>
+    /// 字幕状態を新セッション相当へ戻す (開始時と Connected 遷移時)。 確定累積・直近履歴・未確定テキストを破棄し、
+    /// SegmentId を新規にしてアイドル確定タイマーを貼り直す (未確定が空なので解除される)。
+    /// <c>_acceptingSubtitles</c> は触らない。
+    /// <para>⚠️ <see cref="_textLock"/> を保持した状態で呼ぶこと。</para>
+    /// </summary>
+    private void ResetSubtitleStateLocked()
+    {
+        Debug.Assert(_textLock.IsHeldByCurrentThread);
+        _lastFinalizedTranscript.Clear();
+        _recentEmittedSentences.Clear();
+        _currentSegmentId = Guid.NewGuid().ToString();
+        ResetUnconfirmedTextLocked();
+        ScheduleIdleFinalize();
+    }
+
+    /// <summary>
     /// delta が途絶えたまま閾値時間を超えたときの確定処理。 発話と発話の切れ目で SegmentId を進め、
     /// 「句点なし・文字数閾値未満・done なし」で複数発話が 1 字幕に連結するのを防ぐ。
     /// </summary>
@@ -1077,19 +1207,21 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         _lastEmitTime = DateTime.UtcNow;
         _hasPendingDelta = false;
 
-        var partialText = _accumulatedText.ToString();
         var segmentId = _currentSegmentId;
 
         // /rere 第2R #C1-R2-002 (v1.0.29 候補): 同長 & 同 SegmentId の partial 再 emit を skip する。
         // 30ms throttle + OnThrottleTimerElapsed の組み合わせで「内容が変わってないのに再 emit」が発火する
         // ケース (D-7 fallback で partial 経路増加した v1.0.28 以降特に顕著) で、 ToString() の O(L) コピー +
         // SubtitleGenerated 発火 + 下流 UI binding equality 比較 (フル走査) を全部 skip して GC pressure を削減。
+        // 比較は StringBuilder の Length で先に行い、 skip する場合は ToString() を呼ばない。
         // 60 分セッション 60k emit のうち重複分を概ね 1/3 削減見込み。
-        if (partialText.Length == _lastEmittedPartialLength && segmentId == _lastEmittedPartialSegmentId)
+        var partialLength = _accumulatedText.Length;
+        if (partialLength == _lastEmittedPartialLength && segmentId == _lastEmittedPartialSegmentId)
         {
             return null;
         }
-        _lastEmittedPartialLength = partialText.Length;
+        var partialText = _accumulatedText.ToString();
+        _lastEmittedPartialLength = partialLength;
         _lastEmittedPartialSegmentId = segmentId;
 
         var subtitle = new SubtitleItem
@@ -1115,7 +1247,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
 
     /// <summary>
     /// 未確定の trailing (_accumulatedText) を確定字幕 (IsFinal=true) として emit + ログ記録し、 状態を進める。
-    /// v1.0.27 から 停止時 (StopCoreAsync) のみから呼ばれる (旧 v1.0.18 アイドル確定 / v1.0.24 最大寿命タイマーは削除済み)。
+    /// 停止 (StopAsync / StopCoreAsync)、 delta 途絶によるアイドル確定、 再接続 (Connected 遷移) 前の確定から呼ばれる。
     /// 空 / 空白のみのときは何もしない。 SegmentId は partial 表示時と同一にして overlay 側の partial を確定表示に置換させる。
     /// </summary>
     private void FinalizePendingPartial(string reason, bool stopAcceptingSubtitles = false)
@@ -1130,18 +1262,11 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
             sentence = _accumulatedText.ToString();
             if (string.IsNullOrWhiteSpace(sentence)) return;
 
-            segmentId = _currentSegmentId;
-
-            // 類似重複抑制
-            shouldEmit = !IsSimilarToRecentEmission(sentence, out var bigrams);
-            if (shouldEmit) RecordEmission(sentence, bigrams);
-
-            // 確定累積へ反映 (後続 done の prefix 一致を維持するため、 delta 経路の確定と同じ扱い)。
-            _lastFinalizedTranscript.Append(sentence);
+            // 類似重複抑制 + 確定累積への反映 + SegmentId 回転 (後続 done の prefix 一致を維持するため、
+            // delta 経路の確定と同じ扱い)。 segmentId は回転前の partial 表示時の ID。
+            shouldEmit = TryFinalizeSentenceLocked(sentence, out segmentId);
             _accumulatedText.Clear();
-            _currentSegmentId = Guid.NewGuid().ToString();
-            _hasPendingDelta = false;
-            _throttleTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            CancelPendingPartialEmitLocked();
             // 確定済み (= _accumulatedText 空) なのでアイドル確定タイマーを解除する。
             ScheduleIdleFinalize();
             if (shouldEmit)
@@ -1207,10 +1332,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                 if (!StringBuilderIsPrefixOf(_lastFinalizedTranscript, transcript))
                 {
                     Logger.Warn($"OnTranscriptCompleted: prefix 不整合検出 — done 経路スキップ (finalized 長={_lastFinalizedTranscript.Length} transcript 長={transcript.Length} finalized 末尾='{TruncateForLog(TailOf(_lastFinalizedTranscript, 20), 20)}' transcript 先頭='{TruncateForLog(transcript, 30)}')");
-                    _accumulatedText.Clear();
-                    _lastEmitTime = DateTime.MinValue;
-                    _hasPendingDelta = false;
-                    _throttleTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                    ResetUnconfirmedTextLocked();
                     _latencyStopwatch.Reset();
                     return;
                 }
@@ -1224,10 +1346,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
             {
                 // 累積 done が来たが新規ぶんが無い (同 transcript を 2 回受信した等)
                 // → emit すべきものがない。 状態だけリセットして抜ける。
-                _accumulatedText.Clear();
-                _lastEmitTime = DateTime.MinValue;
-                _hasPendingDelta = false;
-                _throttleTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                ResetUnconfirmedTextLocked();
                 _latencyStopwatch.Reset();
                 Logger.Debug("OnTranscriptCompleted: 新規ぶんなし。emit スキップ");
                 return;
@@ -1248,18 +1367,15 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                     var sentence = newPortion[start..(i + 1)];
                     if (!string.IsNullOrWhiteSpace(sentence))
                     {
-                        if (!IsSimilarToRecentEmission(sentence, out var bigrams))
+                        // 確定累積を完結文ぶんだけ進める (trailing は次回更新時に再登場させる)
+                        if (TryFinalizeSentenceLocked(sentence, out var sentenceSegmentId))
                         {
-                            emissions.Add((_currentSegmentId, sentence, true));
-                            RecordEmission(sentence, bigrams);
+                            emissions.Add((sentenceSegmentId, sentence, true));
                         }
                         else
                         {
                             Logger.Info($"OnTranscriptCompleted: 類似重複抑制 内容='{TruncateForLog(sentence)}'");
                         }
-                        _currentSegmentId = Guid.NewGuid().ToString();
-                        // 確定累積を完結文ぶんだけ進める (trailing は次回更新時に再登場させる)
-                        _lastFinalizedTranscript.Append(sentence);
                     }
                     start = i + 1;
                 }
@@ -1276,17 +1392,14 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                         // 確定文として emit し SegmentId を回転 + finalized 累積へ追加する。 これをしないと、
                         // 連続する短い確定セグメント ("Yes"→"No" 等) が同一 SegmentId を再利用し、
                         // OverlayViewModel.AddOrUpdateSubtitle が前の字幕を上書きしてしまう (Codex 指摘)。
-                        if (!IsSimilarToRecentEmission(trailing, out var trailingBigrams))
+                        if (TryFinalizeSentenceLocked(trailing, out var trailingSegmentId))
                         {
-                            emissions.Add((_currentSegmentId, trailing, true));
-                            RecordEmission(trailing, trailingBigrams);
+                            emissions.Add((trailingSegmentId, trailing, true));
                         }
                         else
                         {
                             Logger.Info($"OnTranscriptCompleted: trailing 類似重複抑制 内容='{TruncateForLog(trailing)}'");
                         }
-                        _currentSegmentId = Guid.NewGuid().ToString();
-                        _lastFinalizedTranscript.Append(trailing);
                     }
                     else
                     {
@@ -1299,11 +1412,8 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
             }
 
             // 累積全文から取り直した未完末尾を保持し、次の delta / idle / 停止で確定できるようにする。
-            _accumulatedText.Clear();
+            ResetUnconfirmedTextLocked();
             _accumulatedText.Append(pendingTrailing);
-            _lastEmitTime = DateTime.MinValue;
-            _hasPendingDelta = false;
-            _throttleTimer.Change(Timeout.Infinite, Timeout.Infinite);
             ScheduleIdleFinalize();
             _latencyStopwatch.Reset();
             foreach (var (segmentId, text, isSentenceEnd) in emissions)
@@ -1341,7 +1451,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
 
     private void OnClientError(Exception ex)
     {
-        Logger.Error("OpenAI Realtime クライアントエラー", ex);
+        Logger.Error(_activeProvider == TranslationProvider.Gemini ? "Gemini Live クライアントエラー" : "OpenAI Realtime クライアントエラー", ex);
         ErrorOccurred?.Invoke(this, ex);
 
         // 2026-05-17 ゆろさんログ起点の修正:
@@ -1391,10 +1501,10 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                 try
                 {
                     // StartSession は silent-fail 設計だが、 将来別実装が例外を投げても翻訳本体を止めないようガード。
-                    // WAV ヘッダは OpenAI へ送信する 24kHz に合わせる。
+                    // WAV ヘッダはセッション開始時に確定した送信レート (OpenAI 24kHz / Gemini 16kHz) に合わせる。
                     _debugAudioRecorder.StartSession(
                         Guid.NewGuid().ToString("N")[..8],
-                        24000);
+                        _activeSendSampleRate);
                     _debugRecordingActive = true;
                 }
                 catch (Exception ex)
@@ -1457,8 +1567,8 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         _lastConnectionState = state;
 
         // /rere 第2R #D-R2-012 (v1.0.29 候補、 シナリオ X1 対策): Reconnecting 遷移時に _silenceStartUtc をリセットする。
-        // 背景: VAD Silence 中の無音 PCM (SilencePaddingMs=5000ms 内) は SendAudio の `State != Connected` 経路で
-        // silently drop されるため (OpenAIRealtimeClient.cs:177)、 wall-clock ベースの padding 経過判定が偽陽性になる。
+        // 背景: VAD Silence 中の無音 PCM (SilencePaddingMs 内) は OpenAIRealtimeClient.SendAudio の
+        // `State != Connected` 経路で silently drop されるため、 wall-clock ベースの padding 経過判定が偽陽性になる。
         // 例: Wi-Fi 3 秒切断 → 再接続復帰 → 直後の Silence 判定で `silenceMs > paddingMs` → 無音 PCM 送信即停止
         //     → #D-001 戦略 (server gap 対策) が無効化される。
         // 修正: Reconnecting 遷移時に _silenceStartUtc をリセットして、 復帰後の次の Silence 突入で padding をやり直し。
@@ -1494,14 +1604,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
             lock (_textLock)
             {
                 Logger.Info($"OnConnectionStateChanged: Connected 遷移 ({previousState} → Connected) — 字幕状態をリセット (旧 finalized 長={_lastFinalizedTranscript.Length})");
-                _lastFinalizedTranscript.Clear();
-                _accumulatedText.Clear();
-                _recentEmittedSentences.Clear();
-                _currentSegmentId = Guid.NewGuid().ToString();
-                _lastEmitTime = DateTime.MinValue;
-                _hasPendingDelta = false;
-                _throttleTimer.Change(Timeout.Infinite, Timeout.Infinite);
-                ScheduleIdleFinalize();
+                ResetSubtitleStateLocked();
             }
         }
 
@@ -1562,10 +1665,8 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
 
         _throttleTimer.Dispose();
         _idleFinalizeTimer.Dispose();
-        _client.TranscriptDeltaReceived -= OnTranscriptDelta;
-        _client.TranscriptCompleted -= OnTranscriptCompleted;
-        _client.ErrorReceived -= OnClientError;
-        _client.StateChanged -= OnConnectionStateChanged;
+        _openAiSubscription.Dispose();
+        _geminiSubscription?.Dispose();
         _audioCaptureService.AudioDataAvailable -= OnAudioDataAvailable;
         _settingsChangeSubscription?.Dispose();
         _startStopLock.Dispose();
@@ -1731,17 +1832,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     // 類似重複抑制 — Bigram Jaccard 類似度
     // ═══════════════════════════════════════════════════════════════
 
-    /// <summary>
-    /// 2つの文字列間の Bigram Jaccard 類似度を計算する (0.0〜1.0)。
-    /// Bigram = 隣接2文字のペア。 Jaccard = |A∩B| / |A∪B|。
-    /// </summary>
-    internal static double BigramJaccardSimilarity(string a, string b)
-    {
-        if (a.Length < 2 || b.Length < 2) return a == b ? 1.0 : 0.0;
-        return JaccardOf(BuildBigrams(a), BuildBigrams(b));
-    }
-
-    // bigram 集合を構築する。 容量を (長さ-1) で先行確保して rehash を抑える。
+    // bigram 集合を構築する。 Bigram = 隣接2文字のペア。 容量を (長さ-1) で先行確保して rehash を抑える。
     private static HashSet<long> BuildBigrams(string s)
     {
         var set = new HashSet<long>(s.Length - 1);
@@ -1750,7 +1841,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         return set;
     }
 
-    // 2 つの bigram 集合の Jaccard 係数。 集合構築と分離して再利用可能にする。
+    // 2 つの bigram 集合の Jaccard 係数 (|A∩B| / |A∪B|、 0.0〜1.0)。 集合構築と分離して再利用可能にする。
     private static double JaccardOf(HashSet<long> a, HashSet<long> b)
     {
         if (a.Count > b.Count) (a, b) = (b, a);
@@ -1773,7 +1864,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
 
         // 非類似時はこの集合を履歴にも記録し、同じ文を再走査しない。
         sentenceBigrams = sentence.Length >= 2 ? BuildBigrams(sentence) : null;
-        // 2 文字未満は bigram が作れないので文字列等価で判定 (BigramJaccardSimilarity と同挙動)。
+        // 2 文字未満は bigram が作れないので文字列等価で判定する。
         foreach (var (text, bigrams) in _recentEmittedSentences)
         {
             double sim = (sentenceBigrams is null || text.Length < 2)
@@ -1801,8 +1892,24 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     // ═══════════════════════════════════════════════════════════════
 
     /// <summary>
-    /// VAD 有効時の音声処理: 48kHz 入力を VAD 用 16kHz と送信用 24kHz へ並列にリサンプルし、
-    /// VAD フレームサイズ単位 (16kHz 512 サンプル / 24kHz 768 サンプル = 32ms) に切り出して順次 <see cref="ProcessVadFrame"/> へ流す。 audio chunk 境界とフレーム境界が
+    /// VAD ゲートの状態 (検出器の履歴・pre-roll・状態機・フレーム蓄積長) を初期状態へ戻す。
+    /// 開始時と VAD 有効/無効の切替時に共通で行う。 リサンプラのリセットと、 開始時だけの
+    /// 配列・padding バッファの破棄は呼び出し側で行う。
+    /// </summary>
+    private void ResetVadGateState()
+    {
+        _vad.Reset();
+        _preRollBuffer.Clear();
+        _vadState = VadState.Silence;
+        _hangoverFramesRemaining = 0;
+        _silenceStartUtc = DateTime.MinValue;
+        _frameAccumulatorLen = 0;
+        _frameAccumulator24kLen = 0;
+    }
+
+    /// <summary>
+    /// VAD 有効時の音声処理: 48kHz 入力を VAD 用 16kHz と送信レート (OpenAI 24kHz / Gemini 16kHz) へ並列にリサンプルし、
+    /// VAD フレームサイズ単位 (16kHz 512 サンプル / 送信レートの 32ms 分 = 24kHz なら 768 / 16kHz なら 512 サンプル) に切り出して順次 <see cref="ProcessVadFrame"/> へ流す。 audio chunk 境界とフレーム境界が
     /// ズレるため、 _frameAccumulator に残り部分を保持して次 chunk と結合する。
     /// テスト目的で internal (InternalsVisibleTo=RealTimeTranslator.Tests)。
     /// </summary>
@@ -1813,11 +1920,11 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         int frameSize16k = _vad.RequiredFrameSize; // FireRed アダプター仕様: 512 sample @ 16kHz (32ms)
         _frameAccumulator ??= new float[frameSize16k];
 
-        // OpenAI: 48k → 24k 直リサンプル (16k 中継を挟まない = Nyquist 12kHz 確保)。
+        // 48k → 送信レート直リサンプル (16k 中継を挟まない。 OpenAI は 24k で Nyquist 12kHz 確保)。
         // 両リサンプラは LatencyMargin を時間ベース (4ms) に揃えてあるので出力は時間同期し、
-        // 16k 512sample (32ms) と 24k 768sample (32ms) を「同じ時間区間のフレームペア」として取り出せる。
+        // 16k 512sample (32ms) と送信レートの 32ms 分を「同じ時間区間のフレームペア」として取り出せる。
         var resampled24k = _sendResampler.Resample(audio48kHz);
-        const int frameSize24k = 768; // 同じ 32ms を 24kHz サンプルで表すと 768
+        int frameSize24k = _activeSendFrameSamples; // 同じ 32ms を送信レートのサンプルで表す (24kHz なら 768 / 16kHz なら 512)
         _frameAccumulator24k ??= new float[frameSize24k];
 
         int off16 = 0, off24 = 0;
@@ -1932,7 +2039,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                         var silenceMs = (DateTime.UtcNow - _silenceStartUtc).TotalMilliseconds;
                         if (silenceMs <= paddingMs)
                         {
-                            // 無音 PCM を送信 (ゼロ埋め PCM16、 24kHz/768 sample = 1536 bytes)。
+                            // 無音 PCM を送信 (ゼロ埋め PCM16、 送信レートの 32ms 分。 24kHz なら 768 sample = 1536 bytes)。
                             // バイト配列を 1 度だけ確保して使い回す (中身ゼロのまま不変)。
                             _silencePaddingPcm16 ??= new byte[frameForSend.Length * 2];
                             _client.SendAudio(_silencePaddingPcm16);
@@ -1995,10 +2102,10 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         }
     }
 
-    /// <summary>VAD ゲート通過分の 24kHz フレームを PCM16 に変換して送信。</summary>
+    /// <summary>VAD ゲート通過分の送信レートのフレームを PCM16 に変換して送信。</summary>
     private void SendFrameToClient(float[] frameForSend)
     {
-        // フレームは既に 24kHz にリサンプル済みなので、ここでは float→PCM16 変換だけ行う。
+        // フレームは既に送信レートにリサンプル済みなので、ここでは float→PCM16 変換だけ行う。
         var pcm16 = AudioFormatConverter.Float32ToPcm16(frameForSend);
         _client.SendAudio(pcm16);
     }
@@ -2132,15 +2239,31 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     /// </summary>
     private long ComputeCurrentTokens()
     {
-        var serverTokens = _client.ServerReportedAudioInputTokens;
+        var client = _client;
+        if (_activeProvider == TranslationProvider.Gemini && client is IGeminiLiveTranscriber gemini)
+        {
+            // Gemini は入力 + 出力の音声秒数 × 25 tokens (有料枠での目安)。 OpenAI のサーバー報告値は使わない。
+            return CostEstimator.EstimateGeminiLiveTokens(
+                (double)client.TotalAudioInputSamples24kHz / StatsSampleRate,
+                gemini.ModelOutputAudioSeconds);
+        }
+        var serverTokens = client.ServerReportedAudioInputTokens;
         if (serverTokens > 0) return serverTokens;
         return CostEstimator.EstimateTokensFromSamples(
-            _client.TotalAudioInputSamples24kHz, 24000);
+            client.TotalAudioInputSamples24kHz, StatsSampleRate);
     }
 
-    /// <summary>現時点の推定コスト (USD)。 モデル名は Start 時のスナップショット。</summary>
+    /// <summary>現時点の推定コスト (USD)。 プロバイダー・モデル名は Start 時のスナップショット。</summary>
     private decimal ComputeCurrentCostUsd()
     {
+        var client = _client;
+        if (_activeProvider == TranslationProvider.Gemini && client is IGeminiLiveTranscriber gemini)
+        {
+            // OpenAI の単価解決 (ResolveRatePerMillion) は "gemini" を "mini" と誤判定するため通さない。
+            return CostEstimator.EstimateGeminiLiveTranslateUsd(
+                (double)client.TotalAudioInputSamples24kHz / StatsSampleRate,
+                gemini.ModelOutputAudioSeconds);
+        }
         // 走行中のモデル設定変更をコスト計算へ混ぜない。
         return CostEstimator.EstimateUsd(_activeModelForCost, ComputeCurrentTokens());
     }

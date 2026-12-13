@@ -33,9 +33,15 @@ public sealed class AudioFormatConverterAdversarialTests
     /// <adversarial category="boundary" severity="high" />
     [TestMethod]
     [TestCategory("Adversarial")]
-    public void Float32ToPcm16_MaxPositiveValue_ShouldClampTo32767()
+    [DataRow(1.0f, DisplayName = "上限ちょうど")]
+    // float が 1.0 を超える場合（オーバードライブ音声）
+    [DataRow(5.0f, DisplayName = "上限超過 5.0")]
+    [DataRow(100.0f, DisplayName = "上限超過 100.0")]
+    [DataRow(float.MaxValue, DisplayName = "float.MaxValue")]
+    [DataRow(float.PositiveInfinity, DisplayName = "正の無限大")]
+    public void Float32ToPcm16_PositiveBeyondOrAtLimit_ShouldClampTo32767(float input)
     {
-        var result = AudioFormatConverter.Float32ToPcm16([1.0f]);
+        var result = AudioFormatConverter.Float32ToPcm16([input]);
         var value = BitConverter.ToInt16(result, 0);
         Assert.AreEqual((short)32767, value);
     }
@@ -43,38 +49,16 @@ public sealed class AudioFormatConverterAdversarialTests
     /// <adversarial category="boundary" severity="high" />
     [TestMethod]
     [TestCategory("Adversarial")]
-    public void Float32ToPcm16_MaxNegativeValue_ShouldClampToMinus32767()
+    [DataRow(-1.0f, DisplayName = "下限ちょうど")]
+    [DataRow(-5.0f, DisplayName = "下限超過 -5.0")]
+    [DataRow(-100.0f, DisplayName = "下限超過 -100.0")]
+    [DataRow(float.MinValue, DisplayName = "float.MinValue")]
+    [DataRow(float.NegativeInfinity, DisplayName = "負の無限大")]
+    public void Float32ToPcm16_NegativeBeyondOrAtLimit_ShouldClampToMinus32767(float input)
     {
-        var result = AudioFormatConverter.Float32ToPcm16([-1.0f]);
+        var result = AudioFormatConverter.Float32ToPcm16([input]);
         var value = BitConverter.ToInt16(result, 0);
         Assert.AreEqual((short)-32767, value);
-    }
-
-    /// <adversarial category="boundary" severity="high" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void Float32ToPcm16_BeyondPositiveRange_ShouldClamp()
-    {
-        // float が 1.0 を超える場合（オーバードライブ音声）
-        var result = AudioFormatConverter.Float32ToPcm16([5.0f, 100.0f, float.MaxValue]);
-        for (int i = 0; i < 3; i++)
-        {
-            var value = BitConverter.ToInt16(result, i * 2);
-            Assert.AreEqual((short)32767, value, $"index {i}: 範囲外の正値はクランプされるべき");
-        }
-    }
-
-    /// <adversarial category="boundary" severity="high" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void Float32ToPcm16_BeyondNegativeRange_ShouldClamp()
-    {
-        var result = AudioFormatConverter.Float32ToPcm16([-5.0f, -100.0f, float.MinValue]);
-        for (int i = 0; i < 3; i++)
-        {
-            var value = BitConverter.ToInt16(result, i * 2);
-            Assert.AreEqual((short)-32767, value, $"index {i}: 範囲外の負値はクランプされるべき");
-        }
     }
 
     /// <adversarial category="boundary" severity="medium" />
@@ -84,26 +68,6 @@ public sealed class AudioFormatConverterAdversarialTests
     {
         var result = AudioFormatConverter.Float32ToPcm16([float.NaN]);
         Assert.AreEqual(2, result.Length, "NaN入力でも2バイト（1サンプル分）のPCM16を返すべき");
-    }
-
-    /// <adversarial category="boundary" severity="medium" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void Float32ToPcm16_PositiveInfinity_ShouldClamp()
-    {
-        var result = AudioFormatConverter.Float32ToPcm16([float.PositiveInfinity]);
-        var value = BitConverter.ToInt16(result, 0);
-        Assert.AreEqual((short)32767, value);
-    }
-
-    /// <adversarial category="boundary" severity="medium" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void Float32ToPcm16_NegativeInfinity_ShouldClamp()
-    {
-        var result = AudioFormatConverter.Float32ToPcm16([float.NegativeInfinity]);
-        var value = BitConverter.ToInt16(result, 0);
-        Assert.AreEqual((short)-32767, value);
     }
 
     /// <adversarial category="boundary" severity="low" />

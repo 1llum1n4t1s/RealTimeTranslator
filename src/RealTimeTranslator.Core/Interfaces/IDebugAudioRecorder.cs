@@ -1,14 +1,15 @@
 namespace RealTimeTranslator.Core.Interfaces;
 
 /// <summary>
-/// OpenAI に送信される PCM16 音声 (Mono、24kHz) を WAV ファイルに記録するデバッグ用録音インターフェース。
+/// 字幕クライアントへ送信される PCM16 音声 (Mono、接続先の送信レート: OpenAI 24kHz / Gemini 16kHz) を WAV ファイルに記録するデバッグ用録音インターフェース。
 /// VAD ゲート通過後の音声 + サイレンス padding を、 <see cref="IRealtimeTranscriber.SendAudio"/> の入口で
 /// フックして記録する。 ⚠️ DropOldest による「送信前破棄」もこの時点では未発火のため、 厳密には
 /// 「送信を試みたバイト列」(= Channel 投入直前) を記録するスーパーセット。
 /// </summary>
 /// <remarks>
-/// セッション開始/終了は <c>TranslationPipelineService.StartCoreAsync</c> /
-/// <c>StopCoreAsync</c> から制御する。 <see cref="WritePcm16"/> は recording 中でなければ no-op。
+/// セッション開始/終了は <c>TranslationPipelineService.SyncDebugRecording</c> が制御する
+/// (翻訳の開始・停止と、実行中の設定変更の各経路から呼ばれる)。
+/// <see cref="WritePcm16"/> は recording 中でなければ no-op。
 /// </remarks>
 public interface IDebugAudioRecorder
 {
@@ -28,7 +29,7 @@ public interface IDebugAudioRecorder
     /// <param name="sessionId">ファイル名に埋め込む短い ID (空なら "session")。</param>
     /// <param name="sampleRate">
     /// 記録する PCM16 のサンプリングレート (Hz)。 WAV ヘッダに書かれるので、 実際に
-    /// <see cref="WritePcm16"/> へ渡すデータのレート (字幕経路では 24000) と
+    /// <see cref="WritePcm16"/> へ渡すデータのレート (字幕経路ではセッションの送信レート。OpenAI は 24000、Gemini は 16000) と
     /// 一致させること。 不一致だと録音が早送り/遅回しで再生される。 0 以下は 24000 に矯正される。
     /// </param>
     /// <remarks>

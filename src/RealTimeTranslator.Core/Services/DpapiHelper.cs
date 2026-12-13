@@ -74,7 +74,7 @@ internal static class DpapiHelper
     }
 
     /// <summary>
-    /// AppSettings の OpenAIRealtime.ApiKey を in-place で復号する。
+    /// AppSettings の OpenAIRealtime.ApiKey / Gemini.ApiKey を in-place で復号する。
     /// 設定読み込み直後と <see cref="Microsoft.Extensions.Options.IOptionsMonitor{TOptions}.OnChange"/> 後に
     /// 呼ぶことで、後段のコンシューマは平文を扱える。
     /// </summary>
@@ -82,5 +82,6 @@ internal static class DpapiHelper
     {
         if (settings is null) return;
         settings.OpenAIRealtime.ApiKey = TryDecrypt(settings.OpenAIRealtime.ApiKey);
+        settings.Gemini.ApiKey = TryDecrypt(settings.Gemini.ApiKey);
     }
 }

@@ -9,7 +9,7 @@ namespace RealTimeTranslator.Core.Services;
 /// <summary>
 /// <see cref="ITranslationLogger"/> の実装。 TSV 形式で日付別ファイルに翻訳ログを永続化する。
 ///
-/// 配置: %APPDATA%/Roaming/RealTimeTranslator/logs/translations/TranslationLog_yyyyMMdd.tsv
+/// 配置: %APPDATA%/RealTimeTranslator/logs/translations/TranslationLog_yyyyMMdd.tsv
 /// (履歴データの既存保存先を維持し、Velopack 更新から分離する)
 ///
 /// 並行性 (Phase 6 レビュー #R-C1 / #R-H1 / #R-H3 対応):
@@ -309,13 +309,7 @@ public sealed class TranslationLogService : ITranslationLogger, IAsyncDisposable
             try
             {
                 // ファイル名から日付を抽出 (例: TranslationLog_20260519.tsv → 2026-05-19)
-                var name = Path.GetFileNameWithoutExtension(file);
-                var parts = name.Split('_');
-                if (parts.Length < 2 || parts[1].Length != 8) continue;
-                if (!LogFileDateParser.TryParseUnambiguousDate(parts[1], DateTime.Now.Date, out var fileDate))
-                {
-                    continue;
-                }
+                if (!LogFileDateParser.TryParseFileDate(file, out var fileDate)) continue;
 
                 if (fileDate < cutoffDate)
                 {

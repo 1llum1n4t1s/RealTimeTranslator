@@ -7,6 +7,19 @@ internal static class LogFileDateParser
 {
     private static readonly CultureInfo[] LegacyCalendarCultures = CreateLegacyCalendarCultures();
 
+    /// <summary>
+    /// `Prefix_yyyyMMdd(.ext)` 形式のファイル名から日付を取り出す。
+    /// 形式外・暦が曖昧な名前は false を返し、呼び出し側はそのファイルを削除しない。
+    /// </summary>
+    public static bool TryParseFileDate(string filePath, out DateTime date)
+    {
+        var parts = Path.GetFileNameWithoutExtension(filePath).Split('_');
+        if (parts.Length >= 2 && parts[1].Length == 8 &&
+            TryParseUnambiguousDate(parts[1], DateTime.Now.Date, out date)) return true;
+        date = default;
+        return false;
+    }
+
     public static bool TryParseUnambiguousDate(string value, DateTime today, out DateTime date)
     {
         if (!DateTime.TryParseExact(value, "yyyyMMdd", CultureInfo.InvariantCulture,

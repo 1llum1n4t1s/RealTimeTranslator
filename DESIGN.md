@@ -2,9 +2,9 @@
 
 ## 目的と範囲
 
-RealTimeTranslator は、Windows 上で指定したプロセスの再生音声をクラウド翻訳し、字幕をオーバーレイと翻訳ログに表示するデスクトップアプリです。独立したボイス通訳では、マイク音声を OpenAI で翻訳し、Wave Link 3 の仮想チャンネルと送話用ミックスを経由してゲームなどのマイク入力へ送ります。両セッションは同時に利用できます。
+RealTimeTranslator は、Windows 上で指定したプロセスの再生音声をクラウド翻訳し、字幕をオーバーレイと翻訳ログに表示するデスクトップアプリです。字幕の翻訳プロバイダーは OpenAI と Gemini Live から選びます。独立したボイス通訳では、マイク音声を OpenAI で翻訳し、Wave Link 3 の仮想チャンネルと送話用ミックスを経由してゲームなどのマイク入力へ送ります。ボイス通訳は OpenAI 専用で、Gemini には対応しません。両セッションは同時に利用できます。
 
-音声認識・翻訳はローカル完結ではありません。ローカル側の責務は、対象音声の分離、音声形式変換、送信量の制御、OpenAI 接続、字幕の安定化、表示・保存です。導入と操作は [README.md](README.md)、変更・検証規則は [AGENTS.md](AGENTS.md) を参照してください。
+音声認識・翻訳はローカル完結ではありません。ローカル側の責務は、対象音声の分離、音声形式変換、送信量の制御、OpenAI / Gemini 接続、字幕の安定化、表示・保存です。導入と操作は [README.md](README.md)、変更・検証規則は [AGENTS.md](AGENTS.md) を参照してください。
 
 ## コンポーネントと境界
 
@@ -14,6 +14,7 @@ RealTimeTranslator は、Windows 上で指定したプロセスの再生音声�
 | `AudioLevelMonitor` | 翻訳開始前のプロセス音量プレビューと入力ゲイン後ピークの通知 | API へ接続・送信しない。本番 capture と同時実行しない |
 | `TranslationPipelineService` | 開始停止、DSP、リサンプル、VAD、送信、字幕分割、統計、デバッグ録音を統括 | View や Avalonia 型に依存しない |
 | `IRealtimeTranscriber` / `OpenAIRealtimeClient` | 音声ストリームを OpenAI Translation プロトコルへ変換し、delta / completed / error / state をイベントに正規化 | UI と音声 capture を知らない |
+| `IGeminiLiveTranscriber` / `GeminiLiveClient` | 音声ストリームを Gemini Live プロトコルへ変換し、同じイベントへ正規化。Gemini 専用の接続スナップショット `GeminiLiveConnectionOptions` で接続 | UI と音声 capture を知らない。ボイス通訳は使わない |
 | `FireRedVadDetector` | 16 kHz / 512 samples の波形から 10 ms 刻みの特徴量と発話確率を計算し、セッション状態を保持 | OpenAI 課金や表示を判断しない |
 | `SettingsService` | 設定の初期化・移行・原子的保存、API secret の DPAPI 暗号化 | 実行時 object では復号値、ディスクでは暗号化値を扱う |
 | `TranslationLogService` | 確定字幕を日別 TSV に順序どおり保存し、保持期限・全削除を直列化 | partial 字幕を保存しない |
@@ -82,10 +83,10 @@ Windowsの低レベルフックは機能有効時だけ専用メッセージス�
   → InputGainStage
        ├─→ peak dBFS → メイン画面のレベルメーター
        ├─→ StreamingResampler 48 kHz → 16 kHz → FireRed VAD
-       └─→ StreamingResampler 48 kHz → 24 kHz → OpenAI
+       └─→ StreamingResampler 48 kHz → 送信レート（OpenAI 24 kHz / Gemini 16 kHz）
   → VAD の pre-roll / speech / hangover / silence-padding 制御
-  → 24 kHz / mono / PCM16 化
-  → IRealtimeTranscriber.SendAudio
+  → 送信レートの mono / PCM16 化
+  → IRealtimeTranscriber.SendAudio（開始時に確定した OpenAI または Gemini の client）
   → TranscriptDeltaReceived / TranscriptCompleted
   → 文境界・長さ・idle による字幕確定
        ├─ OverlayViewModel → OverlayWindow
@@ -95,13 +96,13 @@ Windowsの低レベルフックは機能有効時だけ専用メッセージス�
 
 `AudioCaptureService` の WASAPI callback は native buffer を `ArrayPool` へコピーし、source format から float / mono へ変換して診断と100 ms chunk 化を行い、イベントで通知します。`TranslationPipelineService` のイベントハンドラは受け取ったチャンクを bounded raw-audio channel へ enqueue するだけにし、DSP、VAD、ネットワーク送信は専用 processing task で行います。
 
-処理が追いつかない場合は raw-audio channel と OpenAI client の送信 channel が古いチャンクを捨て、無制限な遅延とメモリ増加を防ぎます。`DroppedAudioChunkCount` が数えるのは OpenAI client の送信 channel 側の drop であり、raw-audio channel 側の drop は個別計測していません。
+処理が追いつかない場合は raw-audio channel と client の送信 channel が古いチャンクを捨て、無制限な遅延とメモリ増加を防ぎます。`DroppedAudioChunkCount` が数えるのは client の送信 channel 側の drop であり、raw-audio channel 側の drop は個別計測していません。
 
 ## OpenAI 翻訳クライアント
 
 `OpenAIRealtimeClient` は Realtime Translation WebSocket へ24 kHz / mono / PCM16 を送信します。`IRealtimeTranscriber` は字幕クライアントと検証用実装の境界として、状態、字幕イベント、送信サンプル数、drop 数を公開します。
 
-pipeline は開始時に OpenAI 設定をスナップショットし、実行中接続へ設定変更を混在させません。変更は次の翻訳開始から反映します。
+pipeline は開始時に OpenAI 設定をスナップショットし、実行中接続へ設定変更を混在させません。変更は次の翻訳開始から反映します。プロバイダー（`AppSettings.SubtitleProvider`）も `StartCoreAsync` で確定し、実行中は差し替えません。client のイベントは client ごとに購読し、確定した client と一致するものだけを処理します。
 
 API key を送る前に endpoint の `wss` scheme、userinfo が空であること、許可 host を検証します。
 
@@ -111,6 +112,18 @@ OpenAI の `/v1/realtime/translations` は標準 Realtime endpoint と wire cont
 
 字幕用接続は約55分でセッションを更新し、60分の上限による切断を避けます。予定更新の初回は待機せず、失敗後は通常の backoff を使います。
 
+## Gemini Live 翻訳クライアント
+
+`GeminiLiveClient` は Gemini Live の `BidiGenerateContent` WebSocket へ16 kHz / mono / PCM16（`audio/pcm;rate=16000`）を `realtimeInput.audio`（base64）で送信します。字幕だけが対象で、ボイス通訳は使いません。endpoint とモデル（`models/gemini-4-live-translate`）はコード定数で、利用者設定から変更できません。API キーは URL の `?key=` で渡すため、資格情報を送る前に `wss`、userinfo なし、許可 host（`generativelanguage.googleapis.com`）を検証し、URI をログに出しません。ログ・例外・エラー通知・接続テストの文言は `RedactApiKey` で `key=` の値を伏せます。
+
+setup は `generationConfig` に `responseModalities: ["AUDIO"]` と `translationConfig`（`targetLanguageCode`、`echoTargetLanguage`）を置き、`outputAudioTranscription` は setup 直下に置きます。入力側の書き起こしは要求しません。翻訳先言語は UI の言語コードを Gemini のコードへ写像します（`zh` は `zh-Hans`、`pt` は `pt-BR`）。setupComplete を10秒待ち、受信できなければ接続失敗として扱います。
+
+字幕は `serverContent.outputTranscription.text` を delta として流し、`turnComplete` を空の completed（現在の未確定部分を確定する hard finalize 境界）として通知します。句点分割・`MaxPartialChars`・idle finalize は OpenAI 経路と同じ pipeline の仕組みを使います。モデルが返す出力音声は字幕では使わず、コスト見積もり用に base64 長から秒数だけを集計して捨てます。
+
+Gemini は無通信120秒で接続を切るため、最後の送信から約60秒たつと100 msのゼロ PCM（3,200 バイト）を送って維持します。keepalive はデバッグ録音へ書かず、送信サンプル数にも含めません。セッションは上限60分のため、OpenAI と同様に約55分で予定更新し、`goAway`（切断の予告）を受けたときも即座に更新します。どちらも `MaxReconnectAttempts > 0` のときだけで、`0` ではネットワーク復帰でも再接続しません。
+
+言語・再接続・`SilencePaddingMs`・`MaxPartialChars`・`DeltaIdleFinalizeMs` は字幕パイプラインの共通値として `OpenAIRealtime` の値を使い、Gemini 固有の保存設定は API キーと `EchoTargetLanguage` です。コストは入力・出力の音声秒数から1秒25 tokens で概算し（入力 $3.50 / 1M tokens、出力 $21.00 / 1M tokens）、「有料枠での目安」として表示します。Gemini の送信サンプル数は16 kHz のサンプル数を24 kHz 換算（×3/2）して集計します。
+
 ボイス通訳は `VoiceTranslationService` が専用接続の成功から約55分後に予定更新します。開始停止・モード切替と同じ直列化境界で一時的に送受信を閉じ、旧接続・保留音声・VAD/DSP履歴・ゲームPTTの保持を破棄して、新しい専用clientへ接続します。試聴のオン状態と入出力機器は保持し、更新中のマイク音声と旧clientの通知は持ち越しません。停止操作は更新中の接続待ちもキャンセルし、モード切替は更新と直列に実行します。接続設定は開始時のスナップショットを使い、新接続の成功から次の55分を数えます。障害時の自動再接続は `MaxReconnectAttempts = 0` のまま維持し、予定更新に失敗した場合はボイス通訳だけを停止します。
 
 ## 音声処理と VAD
@@ -119,7 +132,7 @@ OpenAI の `/v1/realtime/translations` は標準 Realtime endpoint と wire cont
 
 入力ゲインはリサンプル前の mono float に一度だけ適用し、VAD と送信の双方が同じ信号を見るようにします。自動 limiter は置かず、ゲイン後ピークと clip 表示を見てユーザーが調整します。
 
-OpenAI セッションでは VAD と送信用のリサンプラを48 kHz入力から並列に処理します。16 kHz を経由して24 kHzを作ると8 kHzより上の帯域を復元できず、OpenAIへ送る情報量を減らすためです。
+字幕セッションでは VAD 用（16 kHz）と送信用のリサンプラを、同じゲイン後の48 kHz入力から並列に処理します。送信レートは接続先で決まり、OpenAI は24 kHz、Gemini は16 kHz です。pipeline は開始時に client の `InputSampleRate` から送信用リサンプラとフレーム長（`rate × 32 / 1000` サンプル。Gemini は512）を作り直し、VAD 無効経路・フレームのペア化・無音 padding・デバッグ WAV が同じセッション値を使い、コストは client が24 kHz に換算したサンプル数で集計します。16 kHz を経由して24 kHzを作ると8 kHzより上の帯域を復元できず、OpenAIへ送る情報量を減らすため、VAD 用の16 kHz から送信用を作りません。
 
 VADの閾値・pre-roll・hangoverは独立したドロップダウンで編集し、一括プリセットによる上書きを廃止する。既定は0.8 / 50 ms / 200 ms。時間は[FireRed VAD公式ストリーミング設定](https://github.com/FireRedTeam/FireRedVAD/blob/c30ec49e8cc69642b0ee65362eba11b9d11c6e54/fireredvad/stream_vad.py#L20-L29)の pad_start_frame=5 / min_silence_frame=20（10 ms単位）に合わせるが、本アプリの最大確率判定・32 msゲートは公式の平滑化・最短発話判定とは異なる。pre-rollは不足しないようフレーム数を切り上げ、50 msで2フレーム=64 msを保持する。hangoverは既存の最初の無音フレーム＋追加フレームの計数を維持し、200 ms設定では合計224 ms相当となる。旧 `VadPreset` は読込時の移行専用nullableフィールドとし、Custom以外では閾値を維持して時間を新既定値へ一度だけ移行する。Customは3値を維持し、移行後はnullを保存から省略して個別選択を尊重する。既存の独自値も選択肢へ含める。
 
@@ -130,15 +143,15 @@ VAD gate は次の情報を組み合わせます。
 - silence padding: silence 遷移後も有限時間の無音 PCM を送り、OpenAI 側に保留された出力を押し出す。
 - auto pause: 設定時間以上 speech がなければ capture を停止し、無人時の送信継続を防ぐ。
 
-FireRed VAD はストリーミング用 ONNX と CMVN を同梱します。16 kHz の連続波形を int16 相当の振幅へ戻し、25 ms の Povey 窓、10 ms 刻み、80 bin の log Fbank と CMVN でモデルへ渡します。モデルの 8 層分の cache と特徴量用の波形履歴は `StartAsync` ごとにリセットします。既存ゲートの 32 ms フレームと 24 kHz 送信用フレームの対応を保ち、そのフレームで生成できた 10 ms の発話確率の最大値を判定に使います。モデル側の最短発話や平滑化は重ねません。
+FireRed VAD はストリーミング用 ONNX と CMVN を同梱します。16 kHz の連続波形を int16 相当の振幅へ戻し、25 ms の Povey 窓、10 ms 刻み、80 bin の log Fbank と CMVN でモデルへ渡します。モデルの 8 層分の cache と特徴量用の波形履歴は `StartAsync` ごとにリセットします。既存ゲートの 32 ms フレームと 送信レートの 32 ms フレームの対応を保ち、そのフレームで生成できた 10 ms の発話確率の最大値を判定に使います。モデル側の最短発話や平滑化は重ねません。
 
-silence padding 中も実音を pre-roll に保持します。送信する padding はゼロ PCM のまま、次の発話を検出したときだけ保持した実音と現在フレームを一つの PCM バッチで送るため、閾値未満の冒頭を補えます。復元するフレームを連続 enqueue して OpenAI client の bounded queue から冒頭を押し出すことも避けます。発話全体が閾値未満の場合は検出できないため、モデルの切り替えだけで全音源の取りこぼしがなくなるとは限りません。
+silence padding 中も実音を pre-roll に保持します。送信する padding はゼロ PCM のまま、次の発話を検出したときだけ保持した実音と現在フレームを一つの PCM バッチで送るため、閾値未満の冒頭を補えます。復元するフレームを連続 enqueue して client の bounded queue から冒頭を押し出すことも避けます。発話全体が閾値未満の場合は検出できないため、モデルの切り替えだけで全音源の取りこぼしがなくなるとは限りません。
 
 FireRed VAD を初期化できない場合は `NullVoiceActivityDetector` にフォールバックし、翻訳機能を継続します。この場合は全音声を speech として扱うため、UI で送信量増加を警告します。
 
 ## 字幕の状態モデル
 
-OpenAI の partial と completed の出力を、pipeline で以下へ正規化します。
+OpenAI / Gemini の partial と completed の出力を、pipeline で以下へ正規化します。Gemini の `turnComplete` は空の completed として届き、手順4の hard finalize 境界になります。
 
 1. delta を現在の `SegmentId` の partial として蓄積し、短い間隔で表示更新する。
 2. `。！？.!?` などの文境界を検出したら、文ごとに final を通知して新しい `SegmentId` へ進む。
@@ -169,14 +182,14 @@ idle finalize は無音 padding の処理中に発火させません。実効値
 | データ | 保存先 | 方針 |
 | --- | --- | --- |
 | 設定 | `%APPDATA%/RealTimeTranslator/settings.json` | temp file を書いて原子的に置換。旧配置から初回移行 |
-| API キー | 上記 settings 内 | DPAPI CurrentUser で暗号化。実行中 object のみ平文 |
+| API キー | 上記 settings 内（OpenAI と Gemini） | DPAPI CurrentUser で暗号化。実行中 object のみ平文 |
 | アプリログ | `%LOCALAPPDATA%/RealTimeTranslator/logs/` | 日別ローテーション。診断用の字幕断片を含み得る |
 | 翻訳ログ | `%APPDATA%/RealTimeTranslator/logs/translations/` | 確定字幕だけを日別 TSV として保存 |
 | デバッグ音声 | `%APPDATA%/RealTimeTranslator/debug/` | 明示的に有効化したセッションだけ、実送信レートの WAV を保存 |
 
 既定のアプリログ初期化時には、旧 `%APPDATA%/RealTimeTranslator/logs/` と `%LOCALAPPDATA%/Kagayoi/RealTimeTranslator/logs/` の直下にある `RealTimeTranslator_*.log` だけを移動します。同名は別名で保持し、使用中などで移動できないファイルは次回起動時に再試行します。祖先を含むリンク経由の移行とリンクファイルを拒否し、翻訳履歴などのサブディレクトリは移しません。UI の「ログフォルダを開く」は `LoggerService.GetLogFilePath()` を使い、診断ログの実際の出力先を開きます。
 
-設定保存では API キーを暗号化した clone を作り、DI と実行中 client が参照する元 object を変更しません。OpenAI設定のコピーは保存と接続で `OpenAIRealtimeSettings.Clone` を共用し、両経路のコピー項目のずれを防ぎます。ボイス通訳設定は文字列と値型のみで構成し、`MemberwiseClone` で開始時の独立スナップショットを作ります。保存対象は `AppSettings` のフィールドに限定され、廃止した翻訳プロバイダの選択値や固有設定は保存しません。フィールド追加時の作業規則は [AGENTS.md](AGENTS.md#設定シークレット永続化) を参照してください。配布物は `settings.default.json` のみを含み、利用者の `settings.json` を含めません。
+設定保存では API キーを暗号化した clone を作り、DI と実行中 client が参照する元 object を変更しません。OpenAI設定のコピーは保存と接続で `OpenAIRealtimeSettings.Clone` を共用し、両経路のコピー項目のずれを防ぎます。ボイス通訳設定は文字列と値型のみで構成し、`MemberwiseClone` で開始時の独立スナップショットを作ります。字幕のプロバイダー選択（`SubtitleProvider`）と Gemini 設定（`Gemini`）も保存対象で、`GeminiLiveSettings.Clone` と `CloneWithEncryptedSecrets` で API キーを暗号化した独立コピーを作り、読込時は `DpapiHelper.DecryptInPlace` で復号します。保存対象は `AppSettings` のフィールドに限定され、Soniox・Speechmatics・Azure など復活していない翻訳プロバイダの選択値や固有設定は保存しません。フィールド追加時の作業規則は [AGENTS.md](AGENTS.md#設定シークレット永続化) を参照してください。配布物は `settings.default.json` のみを含み、利用者の `settings.json` を含めません。
 
 overlay 背景色は `BackgroundColorBase` (`#RRGGBB`) と `BackgroundOpacityPercent` を編集用の正本とし、表示で使う `BackgroundColor` (`#AARRGGBB`) を派生させます。旧設定の `BackgroundColor` だけがある場合は sanitize 時に分解し、以後は setter と保存前 sanitize で3フィールドを同期します。
 
@@ -211,8 +224,10 @@ MSBuild の初期 target より前に logger や response file が扱われる�
 | Process Loopback を採用 | ゲームやプレーヤーなど対象 PID の音だけを翻訳できる | Windows と対応 WASAPI 環境に限定される |
 | Core と UI を分離 | 音声・接続・永続化を Avalonia なしで検証できる | composition root で具体 client をまとめて構築する必要がある |
 | 字幕 client とボイス通訳 client を分離 | 同時実行しても接続・言語・停止状態を混在させない | ボイス通訳用の専用 client factory とライフサイクル管理が必要 |
-| OpenAI用のVADと送信を48 kHzから並列リサンプル | VAD の16 kHz制約を守りつつOpenAI向け高域を維持する | OpenAIセッションではリサンプラを2つ進めるCPUコストがある |
-| 字幕経路の bounded channel + `DropOldest` | メモリと遅延を有限に保つ | 過負荷時は古い音声が欠落する。OpenAI送信側は計測するが、raw-audio側は個別計測しない |
+| VADと送信を48 kHzから並列リサンプル | VAD の16 kHz制約を守りつつ送信用の帯域を維持する（OpenAI は24 kHz） | リサンプラを2つ進めるCPUコストがある。Gemini は送信も16 kHz だが同じ構造にそろえる |
+| 字幕のプロバイダーを開始時に確定 | 実行中の client・送信レート・設定の混在を避ける | 切り替えは次の開始から反映される |
+| ボイス通訳は OpenAI 専用のまま | 専用の音声出力・PTT・予定更新の仕組みが OpenAI の出力音声に依存する | 字幕で Gemini を選んでもボイス通訳には OpenAI キーが必要 |
+| 字幕経路の bounded channel + `DropOldest` | メモリと遅延を有限に保つ | 過負荷時は古い音声が欠落する。client の送信側は計測するが、raw-audio側は個別計測しない |
 | 字幕 VAD 初期化失敗時は全送信へフォールバック | VAD asset / native runtime 障害で字幕翻訳が起動不能になることを避ける | 無音抑制が失われ、送信量が増える。マイク VAD の失敗はボイス通訳を停止する |
 | subtitle finalization を多段化 | 句読点・長さ・完了通知・idle を組み合わせて字幕を確定できる | 分割条件が相互依存するため回帰テストが必要 |
 | API key を DPAPI CurrentUser で保存 | 平文保存を避け、追加サービスを不要にする | 別ユーザー・別PCへ暗号文を移しても復号できない |

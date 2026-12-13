@@ -237,7 +237,7 @@ public partial class App : Application
 
     private void ConfigureServices(IServiceCollection services)
     {
-        // settings.json の旧パス（exe 隣接）から %LocalAppData%/RealTimeTranslator に移行する。
+        // settings.json の旧パス（exe 隣接）から %APPDATA%（Roaming）/RealTimeTranslator に移行する。
         // Velopack の `app-x.y.z` フォルダ切り替えで設定が失われる問題を防ぐ。
         SettingsService.MigrateLegacySettingsIfNeeded();
 
@@ -269,6 +269,9 @@ public partial class App : Application
         // 字幕用の接続は singleton とし、ボイス通訳の専用 factory とは独立させる。
         services.AddSingleton<OpenAIRealtimeClient>();
         services.AddSingleton<IRealtimeTranscriber>(sp => sp.GetRequiredService<OpenAIRealtimeClient>());
+        // Gemini Live の字幕 client。TranslationPipelineService が開始時に設定のプロバイダーで選ぶ。
+        services.AddSingleton<GeminiLiveClient>();
+        services.AddSingleton<IGeminiLiveTranscriber>(sp => sp.GetRequiredService<GeminiLiveClient>());
         // FireRed VAD のストリーミング ONNX と CMVN を Assets に同梱。
         // Singleton にすることで ONNX ロードは起動時 1 回のみ。特徴量と推論 cache は
         // TranslationPipelineService が Start のたびに Reset を呼んでクリアする。

@@ -5,7 +5,7 @@ using SuperLightLogger;
 namespace RealTimeTranslator.Core.Services;
 
 /// <summary>
-/// OpenAI に送信される PCM16 (Mono、24kHz) を %APPDATA%/RealTimeTranslator/debug/ 配下に
+/// 字幕クライアントへ送信される PCM16 (Mono、接続先の送信レート) を %APPDATA%/RealTimeTranslator/debug/ 配下に
 /// WAV ファイルとして書き出すデバッグ録音実装。
 /// </summary>
 /// <remarks>
@@ -45,7 +45,7 @@ public sealed class DebugAudioRecorder : IDebugAudioRecorder, IDisposable
     private FileStream? _innerFile;
     private BufferedStream? _file;
     private long _dataBytesWritten;
-    // WAV ヘッダは StartSession に指定された PCM の実レートを記録する。字幕経路は 24000Hz。
+    // WAV ヘッダは StartSession に指定された PCM の実レートを記録する。字幕経路は OpenAI 24000Hz / Gemini 16000Hz。
     private int _sampleRate = DefaultSampleRate;
     private string? _currentFilePath;
     private int _nextSizeWarningIndex;

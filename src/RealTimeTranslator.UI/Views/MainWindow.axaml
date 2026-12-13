@@ -21,7 +21,6 @@
         WindowStartupLocation="CenterScreen">
 
     <Window.Resources>
-        <converters:InverseBoolConverter x:Key="InverseBoolConverter"/>
         <converters:LevelMeterMaskWidthConverter x:Key="LevelMeterMaskWidthConverter"/>
     </Window.Resources>
 
@@ -41,28 +40,8 @@
 
         <!-- メインコンテンツ。タイトルバー (32px) の下にレイアウトされるよう上 Margin を 36 に -->
         <Grid Margin="16,36,16,16">
-        <!-- Loading Overlay -->
-        <Grid IsVisible="{Binding IsLoading}"
-              ZIndex="100">
-            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Width="400">
-                <ProgressBar Height="6" Margin="0,0,0,20" IsIndeterminate="True"/>
-                <TextBlock Text="{Binding LoadingMessage}" FontSize="16"
-                           HorizontalAlignment="Center"/>
-                <TextBlock Text="しばらくお待ちください..." FontSize="12"
-                           HorizontalAlignment="Center" Margin="0,10,0,0"
-                           Foreground="{DynamicResource Brush.FG2}"/>
-                <StackPanel Margin="0,20,0,0" IsVisible="{Binding IsDownloading}">
-                    <TextBlock Text="{Binding DownloadStatus}" FontSize="12"
-                               TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                    <ProgressBar Height="6" Value="{Binding DownloadProgress}"
-                                 Minimum="0" Maximum="100"/>
-                </StackPanel>
-            </StackPanel>
-        </Grid>
-
         <!-- Main Content with Sidebar Tabs -->
-        <TabControl Classes="sidebar"
-                    IsVisible="{Binding IsLoading, Converter={StaticResource InverseBoolConverter}}">
+        <TabControl Classes="sidebar">
 
             <!-- ═══ Tab 1: メイン ═══ -->
             <!-- Microsoft Fluent UI System Icons カラー版（MIT）。選択状態は背景で示す。 -->
@@ -111,6 +90,7 @@
                                 </StackPanel>
                                 <!-- セッションの推定 token / コスト / VAD 節約 (案 G 見える化) -->
                                 <TextBlock Text="{Binding CumulativeStatsText}"
+                                           ToolTip.Tip="{Binding CumulativeStatsToolTip}"
                                            IsVisible="{Binding CumulativeStatsText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                                            FontSize="11" Margin="0,4,0,0"
                                            Foreground="{DynamicResource Brush.FG2}"
@@ -214,8 +194,10 @@
                                             Minimum="-24" Maximum="24"
                                             Value="{Binding InputGainDb, Mode=TwoWay}"
                                             TickFrequency="6" TickPlacement="BottomRight"
+                                            AutomationProperties.Name="字幕の入力ゲイン"
                                             VerticalAlignment="Center"/>
                                     <Button Grid.Column="1" Content="0 dB"
+                                            AutomationProperties.Name="字幕の入力ゲインを 0 dB に戻す"
                                             Command="{Binding ResetInputGainCommand}"
                                             ToolTip.Tip="ゲインを 0 dB (等倍) に戻す"
                                             VerticalAlignment="Center" Margin="8,0,0,0"/>
@@ -250,7 +232,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <TextBlock Text="⚠" FontSize="16" VerticalAlignment="Center"/>
                                 <TextBlock VerticalAlignment="Center" TextWrapping="Wrap">
-                                    <Run Text="OpenAI API キーが未設定です。"/>
+                                    <Run Text="{Binding ApiKeyMissingMessage}"/>
                                     <LineBreak/>
                                     <Run Text="上の「API設定」タブを開いて API キーを入力してください。" FontWeight="Bold"/>
                                 </TextBlock>
@@ -310,8 +292,28 @@
                               DataContext="{Binding SettingsVM}">
                     <StackPanel Margin="0,0,0,16" x:DataType="vm:SettingsViewModel">
 
+                        <!-- ═══ 字幕プロバイダー選択 (ボタン型のトグル。 ボイス通訳は OpenAI 専用) ═══ -->
+                        <TextBlock Text="字幕の翻訳プロバイダー" FontSize="20" FontWeight="Bold" Margin="0,0,0,8"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,6">
+                            <RadioButton GroupName="SubtitleProvider"
+                                         Theme="{StaticResource {x:Type ToggleButton}}"
+                                         Content="OpenAI"
+                                         MinWidth="110"
+                                         HorizontalContentAlignment="Center"
+                                         IsChecked="{Binding IsOpenAISelected, Mode=TwoWay}"/>
+                            <RadioButton GroupName="SubtitleProvider"
+                                         Theme="{StaticResource {x:Type ToggleButton}}"
+                                         Content="Gemini"
+                                         MinWidth="110"
+                                         HorizontalContentAlignment="Center"
+                                         IsChecked="{Binding IsGeminiSelected, Mode=TwoWay}"/>
+                        </StackPanel>
+                        <TextBlock Text="選んだプロバイダーは次の「開始」から有効になります (翻訳中に切り替えると停止します)。 ボイス通訳は常に OpenAI を使います。"
+                                   FontSize="11" Foreground="{DynamicResource Brush.FG2}"
+                                   TextWrapping="Wrap" Margin="0,0,0,20"/>
+
                         <!-- ═══ OpenAI API設定 ═══ -->
-                        <StackPanel>
+                        <StackPanel IsVisible="{Binding IsOpenAISelected}">
                         <TextBlock Text="OpenAI API設定" FontSize="20" FontWeight="Bold" Margin="0,0,0,16"/>
 
                         <!-- API Key -->
@@ -323,7 +325,7 @@
                                          Margin="0,0,0,10"/>
                                 <Button Content="接続テスト"
                                         Command="{Binding TestApiConnectionCommand}"
-                                        IsEnabled="{Binding IsTestingApi, Converter={StaticResource InverseBoolConverter}}"
+                                        IsEnabled="{Binding !IsTestingApi}"
                                         Margin="0,0,0,8"/>
                                 <TextBox Text="{Binding ApiTestResult, Mode=OneWay}"
                                          IsReadOnly="True"
@@ -581,6 +583,106 @@
                         </Border>
                         </StackPanel>
 
+                        <!-- ═══ Gemini API設定 ═══ -->
+                        <StackPanel IsVisible="{Binding IsGeminiSelected}">
+                        <TextBlock Text="Gemini API設定" FontSize="20" FontWeight="Bold" Margin="0,0,0,16"/>
+
+                        <HeaderedContentControl Header="APIキー">
+                            <StackPanel>
+                                <TextBox Text="{Binding GeminiApiKey, Mode=TwoWay}"
+                                         PasswordChar="*"
+                                         PlaceholderText="AIza..."
+                                         Margin="0,0,0,10"/>
+                                <Button Content="接続テスト"
+                                        Command="{Binding TestApiConnectionCommand}"
+                                        IsEnabled="{Binding !IsTestingApi}"
+                                        Margin="0,0,0,8"/>
+                                <TextBox Text="{Binding ApiTestResult, Mode=OneWay}"
+                                         IsReadOnly="True"
+                                         TextWrapping="Wrap"
+                                         BorderThickness="0"
+                                         Background="Transparent"
+                                         FontSize="13"
+                                         IsVisible="{Binding ApiTestResult, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                            </StackPanel>
+                        </HeaderedContentControl>
+
+                        <HeaderedContentControl Header="翻訳先と同じ言語の音声">
+                            <StackPanel>
+                                <CheckBox IsChecked="{Binding GeminiEchoTargetLanguage, Mode=TwoWay}"
+                                          Content="翻訳先と同じ言語の発話も字幕にする (Echo)"/>
+                                <TextBlock Text="ON にすると、 話している言語がすでに翻訳先 (例: 日本語) のときも、 その発話を翻訳先言語の字幕として出します。 OFF だと翻訳先と同じ言語の発話は字幕になりません。"
+                                           FontSize="11" Foreground="{DynamicResource Brush.FG2}"
+                                           TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </HeaderedContentControl>
+
+                        <TextBlock Text="🔑 APIキーの取得方法 (初めての方へ)"
+                                   FontSize="18" FontWeight="Bold" Margin="0,28,0,4"/>
+                        <TextBlock Text="Google AI Studio で Google アカウントからキーを作るだけだよ〜 数分で終わるよ💕"
+                                   FontSize="12" Foreground="{DynamicResource Brush.FG2}"
+                                   TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                        <Border Padding="14,12" Margin="0,0,0,8"
+                                Background="{DynamicResource Brush.Container}"
+                                BorderBrush="{DynamicResource Brush.Border}"
+                                BorderThickness="1" CornerRadius="12">
+                            <StackPanel>
+                                <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18">
+                                    <Run Text="①" FontWeight="Bold"/>
+                                    <Run Text=" APIキー作成ページを開く (Google アカウントでログイン)"/>
+                                </TextBlock>
+                                <Border Padding="8,4" Margin="0,4,0,6" CornerRadius="4"
+                                        Background="{DynamicResource Brush.Border}"
+                                        HorizontalAlignment="Left">
+                                    <SelectableTextBlock Text="https://aistudio.google.com/apikey"
+                                                          FontFamily="Consolas,Menlo,monospace" FontSize="12"/>
+                                </Border>
+                                <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18">
+                                    <Run Text="②" FontWeight="Bold"/>
+                                    <Run Text=" 「Create API key」でキーを作り、 表示された文字列をコピー"/>
+                                </TextBlock>
+                                <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18" Margin="0,4,0,0">
+                                    <Run Text="③" FontWeight="Bold"/>
+                                    <Run Text=" 上の「APIキー」入力欄に貼り付けて「接続テスト」を押す。 「接続成功」と出れば OK🎉"/>
+                                </TextBlock>
+                                <Border Padding="8,6" Margin="0,8,0,0" CornerRadius="6"
+                                        Background="#1A66FF99">
+                                    <TextBlock TextWrapping="Wrap" FontSize="11" LineHeight="16">
+                                        <Run Text="🔒 " /><Run Text="APIキーは Windows の DPAPI で暗号化して保存されるよ。"/>
+                                    </TextBlock>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Padding="14,12" Margin="0,4,0,0"
+                                Background="#1AFFAA33"
+                                BorderBrush="#80FFAA33"
+                                BorderThickness="1" CornerRadius="10">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,6">
+                                    <TextBlock Text="💰" FontSize="16" VerticalAlignment="Center"/>
+                                    <TextBlock Text="料金の目安 (gemini-4-live-translate)" FontSize="13" FontWeight="Bold"
+                                               VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18">
+                                    <Run Text="有料枠: 入力 約 $0.0053/分 + 出力 約 $0.0315/分、 合計およそ "/>
+                                    <Run Text="$0.037 / 分" FontWeight="Bold" Foreground="#66CC66"/>
+                                    <Run Text=" (約 $2.2 / 時間) です。"/>
+                                </TextBlock>
+                                <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18" Margin="0,6,0,0">
+                                    <Run Text="無料枠: 入出力とも無料ですが、 "/>
+                                    <Run Text="送信した音声データが Google の製品改善に使われます" FontWeight="Bold"/>
+                                    <Run Text="。 気になる場合は有料枠を使ってください。"/>
+                                </TextBlock>
+                                <TextBlock TextWrapping="Wrap" FontSize="11" LineHeight="16" Margin="0,8,0,0"
+                                           Foreground="{DynamicResource Brush.FG2}">
+                                    <Run Text="メイン画面に出る token 数とコストは、 音声秒数から有料枠の単価で計算した目安です。 話している間だけ送る VAD 機能は Gemini でも使えます。 実際の使用量は Google AI Studio で確認してください。"/>
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+                        </StackPanel>
+
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
@@ -598,7 +700,7 @@
                     <StackPanel Margin="0,0,0,16" x:DataType="vm:SettingsViewModel">
 
                         <TextBlock Text="音声検出 (VAD) 設定" FontSize="20" FontWeight="Bold" Margin="0,0,0,8"/>
-                        <TextBlock Text="BGM や効果音だけのシーンで OpenAI への送信を抑制し、 token 浪費を防ぎます。"
+                        <TextBlock Text="BGM や効果音だけのシーンで翻訳先 (OpenAI / Gemini) への送信を抑制し、 token 浪費を防ぎます。"
                                    FontSize="12"
                                    Foreground="{DynamicResource Brush.FG2}"
                                    TextWrapping="Wrap"
@@ -606,7 +708,7 @@
 
                         <HeaderedContentControl Header="VAD を有効にする">
                             <CheckBox IsChecked="{Binding EnableVad, Mode=TwoWay}"
-                                      Content="人の声と判定された区間だけ OpenAI に送る (推奨)"/>
+                                      Content="人の声と判定された区間だけ翻訳先に送る (推奨)"/>
                         </HeaderedContentControl>
 
                         <HeaderedContentControl Header="検出しきい値" Margin="0,16,0,0">
@@ -676,8 +778,8 @@
                         <HeaderedContentControl Header="送信音声を WAV 録音">
                             <StackPanel>
                                 <CheckBox IsChecked="{Binding DebugRecordSentAudio, Mode=TwoWay}"
-                                          Content="OpenAI に送信する PCM16 (24kHz / Mono) を WAV に保存する"/>
-                                <TextBlock Text="VAD ゲート通過後・サイレンス padding 含めて、 送信を試みたバイト列 (NW 詰まりで DropOldest された分も含む) を記録します。 セッションごとに 1 ファイル (SentAudio_YYYYMMDD_HHmmss_xxxx.wav)。 24kHz / Mono / PCM16 で 1 時間あたり約 170 MB のディスクを消費するため、 必要なときだけ ON にしてください。"
+                                          Content="翻訳先に送信する PCM16 (OpenAI は 24kHz / Gemini は 16kHz、 Mono) を WAV に保存する"/>
+                                <TextBlock Text="VAD ゲート通過後・サイレンス padding 含めて、 送信を試みたバイト列 (NW 詰まりで DropOldest された分も含む) を記録します。 セッションごとに 1 ファイル (SentAudio_YYYYMMDD_HHmmss_xxxx.wav)。 Mono / PCM16 で 1 時間あたり OpenAI (24kHz) は約 170 MB、 Gemini (16kHz) は約 115 MB のディスクを消費するため、 必要なときだけ ON にしてください。"
                                            FontSize="11" Foreground="{DynamicResource Brush.FG2}"
                                            TextWrapping="Wrap" Margin="0,4,0,8"/>
                                 <Button Content="録音フォルダを開く"

@@ -11,7 +11,7 @@ namespace RealTimeTranslator.Core.Services.Audio;
 ///
 /// 範囲: -24 dB 〜 +24 dB (SettingsViewModel で制約)。
 /// </summary>
-public sealed class InputGainStage : IAudioPreprocessor
+public sealed class InputGainStage
 {
     private float _gain = 1f;
     private float _gainDb;
@@ -35,6 +35,10 @@ public sealed class InputGainStage : IAudioPreprocessor
         GainDb = gainDb;
     }
 
+    /// <summary>
+    /// サンプルを in-place でゲイン倍する。無効 (0 dB) のときは配列を変更しない。
+    /// 状態を持たないため、セッション開始時のリセットは不要。
+    /// </summary>
     public void Process(Span<float> samples)
     {
         if (!IsEnabled) return;
@@ -44,6 +48,4 @@ public sealed class InputGainStage : IAudioPreprocessor
             samples[i] *= gain;
         }
     }
-
-    public void Reset() { /* ステートレス: gain 値は設定経由で更新されるためここでは何もしない */ }
 }
