@@ -3,7 +3,7 @@
 ## ボイス通訳
 
 - ボイス通訳は字幕用 client・キュー・リサンプラ・開始停止状態と共有しない。DI の専用 client / VAD factory と `AppSettings.VoiceTranslation` の clone を維持する。マイク VAD の設定追加時は `VoiceTranslationSettings.Clone` と独立した正規化も確認する。構造は [ボイス通訳の独立セッション](../design/voice-translation.md)、機器判定は [Wave Link 機器の識別](../design/wave-link-devices.md) を参照する。
-- マイク VAD は翻訳モード専用とし、字幕側の detector・cache・設定を共有しない。PTT 許可とルーティング世代を優先し、閉鎖前の pre-roll・DSP 残留音を再押下へ持ち越さない。有効時の初期化・推論失敗を全音声送信へ fallback させず、現世代のボイス通訳だけを停止する。padding・append 休止・リセット条件は DESIGN.md の同節を参照する。
+- マイク VAD は翻訳モード専用とし、字幕側の detector・cache・設定を共有しない。PTT 許可とルーティング世代を優先し、閉鎖前の pre-roll・DSP 残留音を再押下へ持ち越さない。有効時の初期化・推論失敗を全音声送信へ fallback させず、現世代のボイス通訳だけを停止する。padding・append 休止・リセット条件は [ボイス通訳の独立セッション](../design/voice-translation.md) を参照する。
 - PTT の許可とルーティング世代はマイク取得時に記録する。キー閉鎖中はリサンプラの残留音も含めて送信 PCM を無音にし、訳音声の末尾は受信・出力できるようにする。
 - PTT の通常キーと修飾キーは UI の登録・設定の検証・実行時の押下判定で一致させる。入力・出力ゲインは字幕設定と独立させ、同じ出力ゲイン適用済み PCM を送話と試聴へ渡す。
 - ゲーム送信用PTTは送話セッションだけが所有し、マイクPTTと独立させる。同一主キーの二重PTT設定を開始時に拒否し、注入キーでマイクPTTを開かない。原音モードのマイクPTT閉鎖では `ClearPendingOutput` で未再生音声だけを消去し、再生済み末尾のキー保持を残す。停止・モード切替・異常時は保持も解放する。タイミングとキー所有権は [ゲーム送信用PTT](../design/game-push-to-talk.md) を参照する。

@@ -202,7 +202,7 @@
                             </ComboBox.ItemTemplate>
                         </ComboBox>
                         <TextBlock Classes="hint" Text="API設定の OpenAI API キーを使用します。字幕側とは別の言語を選べます。"/>
-                        <TextBlock Classes="hint" Text="ボイス通訳は OpenAI 専用です。字幕で Gemini を選んでいても OpenAI API キーが必要です。"/>
+                        <TextBlock Classes="hint" Text="翻訳モードは OpenAI 専用です。字幕で Gemini を選んでいても OpenAI API キーが必要です (原音・ミュートはキーなしで使えます)。"/>
                         <StackPanel Spacing="6">
                             <CheckBox Content="押している間だけ送信" IsChecked="{Binding PushToTalkEnabled}"
                                       VerticalAlignment="Center" AutomationProperties.Name="押している間だけ送信（PTT）"
@@ -224,7 +224,7 @@
                         <Button Content="{Binding GamePttCaptureButtonText}" IsEnabled="{Binding CanCaptureGamePttKey}"
                                 Click="BeginGameCapture" LostFocus="OnCaptureLostFocus" HorizontalAlignment="Stretch"
                                 AutomationProperties.Name="ゲーム送信用PTTキーを登録" AutomationProperties.AutomationId="GamePttKey"/>
-                        <TextBlock Classes="hint" Text="ボタンを押し、登録したいキーや Ctrl・Shift・Alt・Win との組み合わせを押して離してください。Esc でキャンセルします。ゲーム側にも同じキーを割り当て、ゲームを前面にしてください。マイクの発話キーとは別の主キーを使います。"/>
+                        <TextBlock Classes="hint" Text="ボタンを押し、登録したいキーや Ctrl・Shift・Alt・Win との組み合わせを押して離してください。Esc でキャンセルします。ゲーム側にも同じキーを割り当て、ゲームを前面にしてください。マイクの発話キーとは別の主キーを使います。有効にすると、マイクの発話キーは物理キーの入力だけで判定します (Stream Deck やマクロが送るキーでは開きません)。"/>
                         <TextBlock Classes="hint" Text="送話開始の100 ms前にキーを押し、実音の末尾から300 ms後に離します。停止・異常・モード切替でも離します。ゲームによっては合成キーを受け付けない場合があります。"/>
                     </StackPanel>
                 </HeaderedContentControl>

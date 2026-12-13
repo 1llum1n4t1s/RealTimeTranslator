@@ -156,11 +156,13 @@ public partial class VoiceTranslationViewModel : ObservableObject, IDisposable
             ErrorText = "ゲーム送信用PTTには、マイクの発話キーとは別の主キーを割り当ててください。";
             return;
         }
-        // ボイス通訳は字幕のプロバイダーに関係なく OpenAI 専用。保存・状態更新の前に、Gemini 字幕利用者にも
-        // 原因が分かる専用メッセージを返す (service 側の確認は汎用の例外メッセージのため)。
-        if (string.IsNullOrWhiteSpace(_settingsVm.Settings.OpenAIRealtime.ApiKey))
+        // 翻訳モードは字幕のプロバイダーに関係なく OpenAI 専用。保存・状態更新の前に、Gemini 字幕利用者にも
+        // 原因が分かる専用メッセージを返す。原音・ミュートは API を経由しないため、キーなしでも開始できる
+        // (service も翻訳モードの接続時にだけキーを要求する)。
+        if (_settings.Mode == VoiceSendMode.Translated
+            && string.IsNullOrWhiteSpace(_settingsVm.Settings.OpenAIRealtime.ApiKey))
         {
-            ErrorText = "ボイス通訳は OpenAI 専用です。字幕で Gemini を選んでいても OpenAI API キーが必要なので、API設定タブで OpenAI の API キーを入力してください。";
+            ErrorText = "翻訳モードは OpenAI 専用です。字幕で Gemini を選んでいても OpenAI API キーが必要なので、API設定タブで OpenAI の API キーを入力してください。";
             return;
         }
         _operationPending = true;

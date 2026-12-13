@@ -243,7 +243,7 @@ public sealed partial class VoiceTranslationService : IVoiceTranslationService
     private async Task ConnectClientAsync(CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(_connectionSettings.ApiKey))
-            throw new InvalidOperationException("API設定タブで OpenAI API キーを入力してください。");
+            throw new InvalidOperationException("翻訳モードには OpenAI API キーが必要です。字幕で Gemini を選んでいても、API設定タブで OpenAI API キーを入力し、ボイス通訳を開始し直してください。");
         var client = _createClient();
         client.TranslatedAudioReceived += pcm => OnTranslatedAudio(client, pcm);
         client.TranscriptDeltaReceived += delta => OnTranscript(client, delta, false);

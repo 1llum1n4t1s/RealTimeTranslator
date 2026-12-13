@@ -14,6 +14,10 @@
 | `TranslationLogService` | 確定字幕を日別 TSV に順序どおり保存し、保持期限・全削除を直列化 | partial 字幕を保存しない |
 | `MainViewModel` | ユーザー操作、capture preview、本番 pipeline、設定、更新、翻訳ログを調停 | UI thread への反映を担当 |
 | `OverlayViewModel` / `OverlayWindow` | `SegmentId` 単位の partial 更新と final 表示、位置・色・フォントの反映 | 翻訳処理や永続化を担当しない |
+| `VoiceTranslationService` | ボイス通訳の開始停止・モード切替・予定更新を直列化し、マイク入力（ゲイン・PTT・マイク VAD）から専用 OpenAI client への送信と、訳音声の出力を統括 | 字幕の client・キュー・VAD・設定と共有しない。OpenAI 専用 |
+| `VoiceAudioService` / `VoicePlaybackService` | マイク取得と送話先（Wave Link の翻訳専用チャンネル）への出力、試聴の独立出力。ゲーム送信用PTTの出力ゲートを持つ | 翻訳 API を知らない。試聴は送話と別バッファ |
+| `WindowsGamePushToTalkController` | ゲーム送信用PTTの低レベルフックとキー注入・解放 | 送話セッションだけが所有し、字幕と試聴は使わない |
+| `WaveLinkDeviceIdentity` | 機器列挙と開始で共通の Wave Link 機器判定 | 既定機器へ fallback しない |
 | `UpdateService` | 固定 R2 feed の確認、Velopack の download / apply、更新ダイアログ | 任意の外部 feed を設定から受け付けない |
 
 `RealTimeTranslator.Core` は UI 非依存、`RealTimeTranslator.UI` は composition root と表示、`RealTimeTranslator.Tests` は両者の契約検証を担当します。

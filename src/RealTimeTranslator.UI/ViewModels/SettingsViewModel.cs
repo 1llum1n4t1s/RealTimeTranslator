@@ -368,8 +368,13 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool IsTestingApi { get; set; }
 
+    /// <summary>OpenAI の接続テスト結果 (字幕・ボイス通訳共通のキー)。</summary>
     [ObservableProperty]
     public partial string ApiTestResult { get; set; } = string.Empty;
+
+    /// <summary>Gemini の接続テスト結果。OpenAI の結果とは別に保持する。</summary>
+    [ObservableProperty]
+    public partial string GeminiApiTestResult { get; set; } = string.Empty;
 
     // ───── API設定プロパティ（自動保存付き） ─────
 
@@ -396,8 +401,6 @@ public partial class SettingsViewModel : ObservableObject
             if (_settings.SubtitleProvider != value)
             {
                 _settings.SubtitleProvider = value;
-                // 別プロバイダーの接続テスト結果を残さない。
-                ApiTestResult = string.Empty;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(IsGeminiSelected));
                 OnPropertyChanged(nameof(IsOpenAISelected));
@@ -1031,12 +1034,16 @@ public partial class SettingsViewModel : ObservableObject
 
     // ───── API接続テスト ─────
 
+    /// <summary>OpenAI キーの接続テスト。字幕で選んでいるプロバイダーに関係なく、ボイス通訳用に常に実行できる。</summary>
     [RelayCommand]
     private async Task TestApiConnectionAsync()
     {
-        // ボタン押下時点のプロバイダーで固定する (待機中に切り替わっても別の結果を出さない)。
-        bool useGemini = _settings.SubtitleProvider == TranslationProvider.Gemini;
-        if (string.IsNullOrWhiteSpace(useGemini ? _settings.Gemini.ApiKey : _settings.OpenAIRealtime.ApiKey))
+        if (IsTestingApi)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_settings.OpenAIRealtime.ApiKey))
         {
             ApiTestResult = "APIキーを入力してください";
             return;
@@ -1047,40 +1054,52 @@ public partial class SettingsViewModel : ObservableObject
 
         try
         {
-            if (useGemini)
-            {
-                var geminiOptions = new GeminiLiveConnectionOptions(
-                    _settings.Gemini.ApiKey,
-                    _settings.OpenAIRealtime.OutputLanguage,
-                    _settings.Gemini.EchoTargetLanguage,
-                    _settings.OpenAIRealtime.ReconnectDelayMs,
-                    _settings.OpenAIRealtime.MaxReconnectAttempts);
-                var (_, geminiMessage) = await GeminiLiveClient.TestConnectionAsync(geminiOptions);
-                // 切り替え後に別プロバイダーの結果を表示しない。
-                if (_settings.SubtitleProvider == TranslationProvider.Gemini)
-                {
-                    ApiTestResult = geminiMessage;
-                }
-            }
-            else
-            {
-                var (_, message) = await OpenAIRealtimeClient.TestConnectionAsync(_settings.OpenAIRealtime);
-                if (_settings.SubtitleProvider != TranslationProvider.Gemini)
-                {
-                    ApiTestResult = message;
-                }
-            }
+            var (_, message) = await OpenAIRealtimeClient.TestConnectionAsync(_settings.OpenAIRealtime);
+            ApiTestResult = message;
+        }
+        catch (Exception ex)
+        {
+            ApiTestResult = $"テスト失敗: {ex.Message}";
+        }
+        finally
+        {
+            IsTestingApi = false;
+        }
+    }
+
+    /// <summary>Gemini キーの接続テスト。</summary>
+    [RelayCommand]
+    private async Task TestGeminiConnectionAsync()
+    {
+        if (IsTestingApi)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_settings.Gemini.ApiKey))
+        {
+            GeminiApiTestResult = "APIキーを入力してください";
+            return;
+        }
+
+        IsTestingApi = true;
+        GeminiApiTestResult = "接続テスト中...";
+
+        try
+        {
+            var geminiOptions = new GeminiLiveConnectionOptions(
+                _settings.Gemini.ApiKey,
+                _settings.OpenAIRealtime.OutputLanguage,
+                _settings.Gemini.EchoTargetLanguage,
+                _settings.OpenAIRealtime.ReconnectDelayMs,
+                _settings.OpenAIRealtime.MaxReconnectAttempts);
+            var (_, geminiMessage) = await GeminiLiveClient.TestConnectionAsync(geminiOptions);
+            GeminiApiTestResult = geminiMessage;
         }
         catch (Exception ex)
         {
             // Gemini は URI にキーを含むため、例外メッセージは UI へ出さず型名だけ示す。
-            // 切り替え後に別プロバイダーの失敗を表示しない (成功時と同じ判定)。
-            if ((_settings.SubtitleProvider == TranslationProvider.Gemini) == useGemini)
-            {
-                ApiTestResult = useGemini
-                    ? $"テスト失敗: {ex.GetType().Name}"
-                    : $"テスト失敗: {ex.Message}";
-            }
+            GeminiApiTestResult = $"テスト失敗: {ex.GetType().Name}";
         }
         finally
         {

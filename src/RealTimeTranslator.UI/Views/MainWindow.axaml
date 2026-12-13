@@ -312,9 +312,11 @@
                                    FontSize="11" Foreground="{DynamicResource Brush.FG2}"
                                    TextWrapping="Wrap" Margin="0,0,0,20"/>
 
-                        <!-- ═══ OpenAI API設定 ═══ -->
-                        <StackPanel IsVisible="{Binding IsOpenAISelected}">
-                        <TextBlock Text="OpenAI API設定" FontSize="20" FontWeight="Bold" Margin="0,0,0,16"/>
+                        <!-- ═══ OpenAI API設定 (キーはボイス通訳でも使うため、字幕のプロバイダーに関係なく常に表示) ═══ -->
+                        <TextBlock Text="OpenAI API設定" FontSize="20" FontWeight="Bold" Margin="0,0,0,4"/>
+                        <TextBlock Text="OpenAI のキーはボイス通訳でも使うので、字幕で Gemini を選んでいても入力してね。"
+                                   FontSize="11" Foreground="{DynamicResource Brush.FG2}"
+                                   TextWrapping="Wrap" Margin="0,0,0,12"/>
 
                         <!-- API Key -->
                         <HeaderedContentControl Header="APIキー">
@@ -336,6 +338,9 @@
                                          IsVisible="{Binding ApiTestResult, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                             </StackPanel>
                         </HeaderedContentControl>
+
+                        <!-- OpenAI の取得ガイドと注意事項は、字幕で OpenAI を選んでいるときだけ表示 -->
+                        <StackPanel IsVisible="{Binding IsOpenAISelected}">
 
                         <!-- ╔═══════════════════════════════════════════════════════════════════════════╗ -->
                         <!-- ║  OpenAI APIキー取得方法ガイド (初心者向け、 5 ステップ + 注意事項)          ║ -->
@@ -594,16 +599,16 @@
                                          PlaceholderText="AIza..."
                                          Margin="0,0,0,10"/>
                                 <Button Content="接続テスト"
-                                        Command="{Binding TestApiConnectionCommand}"
+                                        Command="{Binding TestGeminiConnectionCommand}"
                                         IsEnabled="{Binding !IsTestingApi}"
                                         Margin="0,0,0,8"/>
-                                <TextBox Text="{Binding ApiTestResult, Mode=OneWay}"
+                                <TextBox Text="{Binding GeminiApiTestResult, Mode=OneWay}"
                                          IsReadOnly="True"
                                          TextWrapping="Wrap"
                                          BorderThickness="0"
                                          Background="Transparent"
                                          FontSize="13"
-                                         IsVisible="{Binding ApiTestResult, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                         IsVisible="{Binding GeminiApiTestResult, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                             </StackPanel>
                         </HeaderedContentControl>
 
