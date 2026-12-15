@@ -5,6 +5,7 @@
 - 更新元は `UpdateSettings.CanonicalUpdateBaseUrl` の `https://rtt.kagayoi.com`、channel は `win-x64`。利用者設定から任意 URL を受け取る設計へ変えない。
 - Velopack 操作は `UpdateService` の単一直列化境界を通す。
 - リリースを依頼された場合は `scripts/release-local.ps1` と [リリース手順](../../docs/release_guide.md) を確認する。最初の upload 前に行う最終パッケージ検証を省略せず、通常の build / publish を配信完了と見なさない。検証と公開の境界は [DESIGN.md](../../docs/design/update-distribution.md#配布物の検証と公開) を参照する。
+- `release-local.ps1` は vpk の最新安定版をグローバルツールとして導入する（ローカル実行ではそのPCのグローバル版も更新される）。導入は `DOTNET_CLI_HOME` などを作業先へ切り替える前に置く。切り替え後では `--global` の導入先が作業先に変わるため。
 
 ## リリースの実行
 
