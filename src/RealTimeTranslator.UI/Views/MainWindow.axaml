@@ -34,7 +34,9 @@
             <ExperimentalAcrylicBorder.Material>
                 <ExperimentalAcrylicMaterial
                     BackgroundSource="Digger"
-                    TintColor="{DynamicResource Color.Window}" />
+                    TintColor="{DynamicResource Color.Window}"
+                    TintOpacity="1"
+                    MaterialOpacity="0.92" />
             </ExperimentalAcrylicBorder.Material>
         </ExperimentalAcrylicBorder>
 
