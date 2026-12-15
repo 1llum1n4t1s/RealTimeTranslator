@@ -312,11 +312,20 @@
                                    FontSize="11" Foreground="{DynamicResource Brush.FG2}"
                                    TextWrapping="Wrap" Margin="0,0,0,20"/>
 
-                        <!-- ═══ OpenAI API設定 (キーはボイス通訳でも使うため、字幕のプロバイダーに関係なく常に表示) ═══ -->
-                        <TextBlock Text="OpenAI API設定" FontSize="20" FontWeight="Bold" Margin="0,0,0,4"/>
-                        <TextBlock Text="OpenAI のキーはボイス通訳でも使うので、字幕で Gemini を選んでいても入力してね。"
+                        <!-- ═══ OpenAI API設定 (キーはボイス通訳でも使うため、字幕のプロバイダーに関係なく常に表示。
+                             字幕で Gemini を選んでいるときは、見出しで「ボイス通訳用」であることを示す) ═══ -->
+                        <TextBlock Text="OpenAI API設定" FontSize="20" FontWeight="Bold" Margin="0,0,0,4"
+                                   IsVisible="{Binding IsOpenAISelected}"/>
+                        <TextBlock Text="OpenAI API設定 (ボイス通訳用)" FontSize="20" FontWeight="Bold" Margin="0,0,0,4"
+                                   IsVisible="{Binding !IsOpenAISelected}"/>
+                        <TextBlock Text="字幕翻訳とボイス通訳の翻訳モードで使うキーです。"
                                    FontSize="11" Foreground="{DynamicResource Brush.FG2}"
-                                   TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                   TextWrapping="Wrap" Margin="0,0,0,12"
+                                   IsVisible="{Binding IsOpenAISelected}"/>
+                        <TextBlock Text="字幕は Gemini で翻訳します。このキーはボイス通訳の翻訳モードで使います (原音・ミュートだけなら不要です)。"
+                                   FontSize="11" Foreground="{DynamicResource Brush.FG2}"
+                                   TextWrapping="Wrap" Margin="0,0,0,12"
+                                   IsVisible="{Binding !IsOpenAISelected}"/>
 
                         <!-- API Key -->
                         <HeaderedContentControl Header="APIキー">
