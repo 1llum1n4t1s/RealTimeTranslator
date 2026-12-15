@@ -53,7 +53,7 @@ $releaseInitialTemp = $env:TEMP
 $releaseInitialTmp = $env:TMP
 
 # ---- 定数 (旧 CI 版 release.yml / velopack.yml と揃える) ----
-# Velopack (vpk) の最新安定版はプリフライト後に解決し、今回専用の tool-path へ入れる。
+# Velopack (vpk) の最新安定版は NuGet から解決し、グローバルツールとして入れる。
 $Bucket = 'realtimetranslator-updates'
 $BaseUrl = 'https://rtt.kagayoi.com'
 $AccountId = '10901bfadbf1005164774a7350082985'
@@ -163,6 +163,27 @@ $PackagesDir = Join-Path $WorkDir 'packages'
 New-Item -ItemType Directory -Path $PackagesDir | Out-Null
 Write-Host "作業先: $WorkDir"
 
+# vpk は常に最新安定版を使う: NuGet から実行時に最新を解決し、グローバルツールとして入れる。
+# 下で DOTNET_CLI_HOME などを作業先へ切り替えると --global の対象も変わってしまうため、切り替えより前に導入する。
+$VpkVersion = (Invoke-RestMethod 'https://api.nuget.org/v3-flatcontainer/vpk/index.json' -TimeoutSec 30).versions |
+    Where-Object { $_ -notmatch '-' } | Select-Object -Last 1
+if (-not $VpkVersion) { throw 'vpk の最新安定版バージョンを取得できませんでした。' }
+Write-Host "vpk 最新安定版: $VpkVersion"
+$installedVpk = dotnet tool list --global |
+    ForEach-Object { if ($_ -match '^vpk\s+(\S+)') { $Matches[1] } } |
+    Select-Object -First 1
+if ($installedVpk -ne $VpkVersion) {
+    Write-Host "vpk $VpkVersion をインストールします..."
+    if ($installedVpk) { dotnet tool uninstall --global vpk 2>$null | Out-Null }
+    Invoke-Native 'vpk のインストール' { dotnet tool install --global vpk --version $VpkVersion }
+}
+# GitHub Actions では vpk が色付け用のエスケープシーケンスを出し、`\b` の照合が外れるため取り除いてから比べる。
+$vpkHelp = (vpk --help 2>&1 | Out-String) -replace "`e\[[0-9;]*m", ''
+if ($vpkHelp -notmatch "\bVelopack CLI $([regex]::Escape($VpkVersion))\b") {
+    throw "Velopack CLI $VpkVersion を起動できません。dotnet tool install --global vpk --version $VpkVersion を確認してください"
+}
+Write-Host "vpk: $VpkVersion"
+
 # 生成物、ツールの download/cache/log、一時ファイルを今回の作業先へ集約する。
 foreach ($name in @('TEMP', 'TMP', 'DOTNET_CLI_HOME', 'NUGET_PACKAGES', 'NUGET_HTTP_CACHE_PATH', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME')) {
     $directory = Join-Path $WorkDir "cache\$name"
@@ -213,15 +234,6 @@ Connect-Sigilune -SigiluneExe $Sigilune
 # 署名後に有効性・署名者・タイムスタンプを検証して失敗なら非0で終わる。
 $SignTemplate = "`"$Sigilune`" sign {{file}}"
 
-# グローバル vpk は変更しない。今回専用の最新安定版を使う。
-$VpkVersion = (Invoke-RestMethod 'https://api.nuget.org/v3-flatcontainer/vpk/index.json' -TimeoutSec 30).versions |
-    Where-Object { $_ -notmatch '-' } | Select-Object -Last 1
-if (-not $VpkVersion) { throw 'vpk の最新安定版バージョンを取得できませんでした。' }
-$toolDir = Join-Path $WorkDir 'tools'
-Write-Host "vpk 最新安定版: $VpkVersion"
-Invoke-ReleaseDotnet -ToolArguments @('tool', 'install', '--tool-path', $toolDir, 'vpk', '--version', $VpkVersion)
-$vpkExe = Join-Path $toolDir 'vpk.exe'
-
 # Cloudflare トークン (アップロード時のみ必要)
 if (-not $SkipUpload) {
     # CI では Environment "release" の Secret が環境変数で渡る。ローカルは secrets.json から必要なキーだけ読む。
@@ -258,7 +270,7 @@ foreach ($runtime in $Runtimes) {
 
     Write-Host "== vpk pack + 署名: $runtime ==" -ForegroundColor Cyan
     Invoke-Native "vpk pack ($runtime)" {
-        & $vpkExe pack `
+        vpk pack `
             --packId RealTimeTranslator `
             --packVersion $version `
             --packTitle 'RealTimeTranslator' `
