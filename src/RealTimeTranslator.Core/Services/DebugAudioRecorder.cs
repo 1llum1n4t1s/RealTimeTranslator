@@ -39,7 +39,7 @@ public sealed class DebugAudioRecorder : IDebugAudioRecorder, IDisposable
     private static readonly TimeSpan CheckpointInterval = TimeSpan.FromSeconds(1);
     private static readonly long[] SizeWarningThresholds = { 1_000_000_000L, 2_000_000_000L, 3_000_000_000L };
 
-    private readonly object _lock = new();
+    private readonly System.Threading.Lock _lock = new();
     private readonly string _outputDirectory;
     private readonly Timer _checkpointTimer;
     private FileStream? _innerFile;

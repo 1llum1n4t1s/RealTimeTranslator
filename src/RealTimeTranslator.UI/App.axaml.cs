@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -10,7 +9,6 @@ using Avalonia.Threading;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Microsoft.Win32;
 using RealTimeTranslator.Core.Interfaces;
 using RealTimeTranslator.Core.Models;
 using RealTimeTranslator.Core.Services;
@@ -97,8 +95,6 @@ public partial class App : Application
             // インシデント解析に必須の OS / .NET / CPU / バージョン情報をログ冒頭に必ず残す。
             LoggerService.LogStartup();
             LoggerService.LogInfo("OnStartup: 起動開始");
-            RegisterApplicationInARP();
-            LoggerService.LogInfo("OnStartup: ARP登録完了");
 
             var services = new ServiceCollection();
             ConfigureServices(services);
@@ -256,14 +252,12 @@ public partial class App : Application
             sp.GetRequiredService<ISettingsService>().DecryptApiKey(current);
             return current;
         });
-        services.AddSingleton<AudioCaptureSettings>(sp =>
-            sp.GetRequiredService<AppSettings>().AudioCapture);
         services.AddSingleton<ISettingsService, SettingsService>();
         services.AddSingleton<IAudioCaptureService, AudioCaptureService>();
         // プレビュー専用レベルモニタ: 「開始」前に選択プロセスの音量をメーター表示する (OpenAI 非送信)。
         // 本番キャプチャとは別インスタンスを内包するため、 二重キャプチャは MainViewModel 側の停止制御で防ぐ。
         services.AddSingleton<IAudioLevelMonitor, AudioLevelMonitor>();
-        // デバッグ録音: OpenAI 送信前 PCM16 を WAV に書き出す。 OpenAIRealtimeClient に ctor 注入される。
+        // デバッグ録音: 送信前 PCM16 (セッション開始時の送信レート。 OpenAI 24 kHz / Gemini 16 kHz) を WAV に書き出す。 OpenAIRealtimeClient に ctor 注入される。
         // 設定で OFF のまま StartSession を呼ばなければ WritePcm16 は no-op で、 ディスク/CPU オーバーヘッドなし。
         services.AddSingleton<IDebugAudioRecorder, DebugAudioRecorder>();
         // 字幕用の接続は singleton とし、ボイス通訳の専用 factory とは独立させる。
@@ -311,34 +305,5 @@ public partial class App : Application
             sp.GetRequiredService<IOptionsMonitor<AppSettings>>(),
             sp.GetRequiredService<ISettingsService>(),
             sp.GetRequiredService<OverlayViewModel>()));
-    }
-
-    private static void RegisterApplicationInARP()
-    {
-        try
-        {
-            var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-            var exeDir = Path.GetDirectoryName(exePath);
-            var appVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "1.0.0.0";
-            var registryPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RealTimeTranslator";
-            using var key = Registry.CurrentUser.CreateSubKey(registryPath);
-            if (key != null)
-            {
-                key.SetValue("DisplayName", "RealTimeTranslator", RegistryValueKind.String);
-                key.SetValue("DisplayVersion", appVersion, RegistryValueKind.String);
-                key.SetValue("Publisher", "1llum1n4t1s", RegistryValueKind.String);
-                if (exeDir != null)
-                    key.SetValue("InstallLocation", exeDir, RegistryValueKind.String);
-                key.SetValue("UninstallString", exePath, RegistryValueKind.String);
-                key.SetValue("DisplayIcon", exePath, RegistryValueKind.String);
-                key.SetValue("NoModify", 1, RegistryValueKind.DWord);
-                key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                LoggerService.LogInfo("RegisterApplicationInARP: ARP登録成功");
-            }
-        }
-        catch (Exception ex)
-        {
-            LoggerService.LogWarning($"RegisterApplicationInARP: ARP登録エラー: {ex.Message}");
-        }
     }
 }

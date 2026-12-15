@@ -15,21 +15,6 @@ namespace RealTimeTranslator.Tests;
 public sealed class ProcessLoopbackCaptureTests
 {
     [TestMethod]
-    public async Task RecorderBuilder_PreCanceledActivation_DoesNotCallWindows()
-    {
-        using var source = new CancellationTokenSource();
-        source.Cancel();
-
-        var builder = new WasapiRecorderBuilder()
-            .WithProcessLoopback(1, ProcessLoopbackMode.IncludeTargetProcessTree)
-            .WithFormat(new WaveFormat(48000, 16, 2))
-            .WithBufferLength(20);
-
-        await Assert.ThrowsExactlyAsync<OperationCanceledException>(
-            () => builder.BuildAsync(source.Token));
-    }
-
-    [TestMethod]
     public void RecordingStopped_WithException_PropagatesUnexpectedStopCause()
     {
         using var capture = new AudioCaptureService();

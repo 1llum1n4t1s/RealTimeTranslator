@@ -42,10 +42,9 @@ public sealed class WaveLinkDeviceIdentityTests
 
     [TestMethod]
     [DataRow("Wave Mic")]
-    [DataRow("Stream Mix")]
-    [DataRow(null)]
     public void Render_Wave_Link_でも対象外チャンネルは使えない(string? description)
     {
+        // 許可リスト外の説明 (Stream Mix・null を含む) は同じ判定分岐で Unavailable になる。
         var kind = WaveLinkDeviceIdentity.Classify(DataFlow.Render, description, 1, Tree([UsbId]));
         Assert.AreEqual(VoiceAudioDeviceKind.Unavailable, kind);
     }

@@ -291,8 +291,9 @@ public class DebugAudioRecorderTests
 
         try
         {
-            Task.WaitAll(writeTasks.Concat(stopTasks).ToArray(), TimeSpan.FromSeconds(10));
-            // ここに到達 = 例外伝播なし
+            Assert.IsTrue(Task.WaitAll(writeTasks.Concat(stopTasks).ToArray(), TimeSpan.FromSeconds(10)),
+                "並行 write / stop / restart の全タスクが 10 秒以内に完了するはず (デッドロックなし)");
+            // 例外はタスク側で伝播しないはず (WaitAll は失敗タスクがあれば AggregateException を投げる)
             recorder.StopSession();
             Assert.IsFalse(recorder.IsRecording, "並行 race 後も StopSession で確実に終了する");
         }
@@ -333,22 +334,5 @@ public class DebugAudioRecorderTests
         {
             foreach (var f in Directory.GetFiles(TestOutputEnvironment.DebugDirectory, $"SentAudio_*_{testId}.wav")) try { File.Delete(f); } catch { }
         }
-    }
-
-    [TestMethod]
-    public void WriteFailed_EventCanBeSubscribedAndUnsubscribed()
-    {
-        // rere B2-009 / F-005 対応: WriteFailed イベントが正しく subscribe/unsubscribe できる構造を検証。
-        // 実際の File I/O 失敗を再現するのは OS 依存で困難なため、 ここでは event の構造的契約だけ確認する。
-        using var recorder = new DebugAudioRecorder(TestOutputEnvironment.DebugDirectory);
-        Exception? captured = null;
-        Action<Exception> handler = ex => captured = ex;
-
-        recorder.WriteFailed += handler;
-        recorder.WriteFailed -= handler;
-
-        // unsubscribe 後にイベントが発火しても captured は null のまま (event invocation list が空)。
-        Assert.IsNull(captured);
-        Assert.IsFalse(recorder.IsRecording);
     }
 }

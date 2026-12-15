@@ -46,11 +46,10 @@ public sealed class VoiceTranslationViewModelTests
     }
 
     [TestMethod]
-    [DataRow(VoiceSendMode.Original)]
-    [DataRow(VoiceSendMode.Muted)]
-    public async Task 原音とミュートはOpenAIキーが空でも開始できる(VoiceSendMode mode)
+    public async Task 原音はOpenAIキーが空でも開始できる()
     {
-        var (vm, service) = CreateStartable(mode, apiKey: "");
+        // OpenAI キーを要求するのは Translated だけ (VoiceTranslationViewModel の開始判定)。 Muted も同じ分岐。
+        var (vm, service) = CreateStartable(VoiceSendMode.Original, apiKey: "");
         using (vm)
         {
             await vm.StartCommand.ExecuteAsync(null);

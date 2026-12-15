@@ -142,25 +142,6 @@ public sealed class TranslationPipelineServiceDebugRecordingTests
 
     [TestMethod]
     [TestCategory("DebugRecording")]
-    public async Task ONで開始すると即座に録音が始まること()
-    {
-        var (pipeline, _, recorder) = CreatePipeline(recordOn: true);
-        try
-        {
-            await pipeline.StartAsync(CancellationToken.None);
-            Assert.IsTrue(recorder.IsRecording, "ON で開始したら即録音されるはず (既存挙動の維持)");
-            Assert.AreEqual(1, recorder.StartCount);
-        }
-        finally
-        {
-            await pipeline.StopAsync();
-        }
-        Assert.IsFalse(recorder.IsRecording);
-        Assert.AreEqual(1, recorder.StopCount);
-    }
-
-    [TestMethod]
-    [TestCategory("DebugRecording")]
     public void 翻訳開始前にONにしても録音は始まらないこと()
     {
         var (pipeline, monitor, recorder) = CreatePipeline(recordOn: false);

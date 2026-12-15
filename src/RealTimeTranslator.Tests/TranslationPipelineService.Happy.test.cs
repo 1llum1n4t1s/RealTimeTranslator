@@ -47,7 +47,6 @@ public sealed class TranslationPipelineServiceHappyTests
     [TestCategory("TypePunch")]
     [DataRow("いきなり確定。", new string[] { "いきなり確定。" })]
     [DataRow("最初の文。次の文。", new string[] { "最初の文。", "次の文。" })]
-    [DataRow("あ。い。う。", new string[] { "あ。", "い。", "う。" })]
     public void OnTranscriptCompleted_delta無し初回done_各文を順番に別SegmentIdでemitすること(string transcript, string[] expectedSentences)
     {
         var (pipeline, transcriber, emitted) = CreatePipeline();

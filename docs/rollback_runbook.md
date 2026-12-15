@@ -43,7 +43,7 @@ Invoke-RestMethod https://rtt.kagayoi.com/releases.win-x64.json
 
 ### 1-B. v1.0.X を取得済みのユーザーへの個別案内
 
-`docs/issue_response_template.md` (将来作成) または GitHub Issues で:
+GitHub Issues などで、次の文面を使って案内する:
 
 ```
 RealTimeTranslator v1.0.X に重大な不具合が見つかりました。

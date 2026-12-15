@@ -17,6 +17,8 @@
 | `src/RealTimeTranslator.Core` | 音声キャプチャ、DSP、VAD、OpenAI / Gemini 翻訳クライアント、設定・ログの永続化。UI へ依存しない |
 | `src/RealTimeTranslator.UI` | Avalonia の View / ViewModel、DI、更新 UI、アプリの起動・終了制御 |
 | `src/RealTimeTranslator.Tests` | Core と UI の MSTest。実機依存テストは `Integration` カテゴリ |
+| `tests/R2Transfer` | R2 転送実装（`scripts/R2Distribution.Common.ps1`）の検証。`Run.ps1` で実行する。solution の MSTest には含まれない |
+| `scripts/Dev.ps1` | ローカルの restore・build・test・MSBuild 評価を作業別 run へ閉じ込めるラッパー |
 | `scripts/release-local.ps1` | win-x64 の publish、署名、Velopack パッケージ作成・配信 |
 | `.github/workflows/ci.yml` | Release/x64 の restore、build、非 Integration テスト（`release.yml` の `test` job からも `workflow_call` で呼ばれる） |
 

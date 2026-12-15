@@ -6,6 +6,7 @@ using SuperLightLogger;
 using RealTimeTranslator.Core.Interfaces;
 using RealTimeTranslator.Core.Models;
 using RealTimeTranslator.Core.Services.Audio;
+using static RealTimeTranslator.Core.Services.LogFormatting;
 
 namespace RealTimeTranslator.Core.Services;
 
@@ -94,7 +95,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     // ⚠️ rere C1-P0-001 / A2-001: `+= sentence` の immutable string 再アロケート (O(n²)) を
     // 回避するため StringBuilder で保持。 累積長は数 KB〜数十 KB に達するため、 + 連結ごとに
     // 全文を allocate する旧設計だと 30 分以上の連続セッションで GC pressure が顕著になる。
-    // 比較・末尾取得は ToString() でなく専用ヘルパー (StringBuilderStartsWith / 末尾切出し)
+    // 比較・末尾取得は ToString() でなく専用ヘルパー (StringBuilderIsPrefixOf / 末尾切出し)
     // で済ませて ToString 経由のコピーを避ける。
     private readonly StringBuilder _lastFinalizedTranscript = new();
 
@@ -111,6 +112,8 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     // 「字幕が来ない」「文が切れない」「字幕が成長し続ける」系の調査で経路を可視化する。
     private long _partialEmitCount;
     private long _completedEmitCount;
+    // capture → 処理タスクの raw-audio channel で DropOldest により破棄された chunk の累計 (セッションごとにリセット)。
+    private long _droppedRawAudioChunkCount;
     // v1.0.25 デバッグ用: 直前 partial emit 時の累積長を覚えておき、 「累積長が伸びた時のみ Info ログ」に
     // 切替えるための補助。 同内容の再 emit は出さない (= 1.3 件/秒の delta 流入で爆発させない)。
     // ShouldLogAtCount の間引きより情報量が多く、 全件出力より節度がある中間ログ密度を実現。
@@ -192,17 +195,15 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     // 状態を持たないのでセッション開始時のリセットは不要。 詳細は InputGainStage の XML doc を参照。
     private readonly InputGainStage _inputGain = new(0f);
     // レベルメーター用: ゲイン適用後のピーク振幅を ~50ms スロットルで UI へ通知する状態。
-    private DateTime _lastLevelEmitUtc = DateTime.MinValue;
-    private float _levelPeakAccum;
-    private static readonly TimeSpan LevelEmitInterval = TimeSpan.FromMilliseconds(50);
+    private readonly PeakLevelMeter _levelMeter = new();
     // 16kHz / 32ms = 512 samples ごとに切り出すための VAD用 accumulator。
     // 送信レート (24kHz なら 768 / 16kHz なら 512 samples = 32ms) ごとに切り出すための送信用 accumulator (同じ時間区間に対応)。
     private float[]? _frameAccumulator;
     private int _frameAccumulatorLen;
-    private float[]? _frameAccumulator24k;
-    private int _frameAccumulator24kLen;
-    // 発話冒頭の取りこぼし防止用に直近フレームを保持するリングバッファ。 中身は送信用 24k フレーム
-    // (旧 16k から変更)。 VAD 判定は 16k で行うが PreRoll に積むのは送信フレームなので 24k で持つ。
+    private float[]? _frameAccumulatorSend;
+    private int _frameAccumulatorSendLen;
+    // 発話冒頭の取りこぼし防止用に直近フレームを保持するリングバッファ。 中身は送信レートの送信用フレーム。
+    // VAD 判定は 16k で行うが PreRoll に積むのは送信フレームなので、 送信レート (OpenAI 24kHz / Gemini 16kHz) で持つ。
     private readonly Queue<(float[] Frame, bool SentSilencePadding)> _preRollBuffer = new();
     private VadState _vadState = VadState.Silence;
     private int _hangoverFramesRemaining;
@@ -247,7 +248,8 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     // ライフサイクル: 開始/停止判定は SyncDebugRecording に一元化し、 StartCoreAsync / StopCoreAsync /
     // 設定変更 (IOptionsMonitor.OnChange) の 3 経路から呼ぶ。 これにより「翻訳開始後に WAV 保存を ON/OFF
     // しても即反映」される (旧実装は StartCoreAsync 時に 1 回しか判定せず、 走行中の切替が無視されていた)。
-    // OpenAIRealtimeClient.SendAudio 側でも recorder.WritePcm16 を呼ぶが、 録音セッション未開始なら内部で no-op。
+    // WritePcm16 を呼ぶのは OpenAIRealtimeClient / GeminiLiveClient の SendAudio 側で、 録音セッション未開始なら内部で no-op。
+    // pipeline は録音セッションの開始・停止だけを担う。
     private readonly IDebugAudioRecorder? _debugAudioRecorder;
     // SyncDebugRecording を 3 経路から呼んでも安全なよう直列化するロック。
     private readonly System.Threading.Lock _debugRecordingLock = new();
@@ -447,12 +449,14 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         // 送信チャンネル (OpenAIRealtimeClient の SendChannelCapacity = 30 件。 VAD 経路は 32ms フレーム、
         // VAD 無効時は 100ms chunk 単位) と合わせて、 最大パイプライン遅延を数秒以内に抑える。
         // VAD 処理 (~1ms/frame) や GC pause (~10ms) に対して十分な余裕がある。
+        // 破棄された chunk は件数だけ数える (callback は Interlocked の加算だけ。 capture スレッドを重くしない)。
+        Interlocked.Exchange(ref _droppedRawAudioChunkCount, 0);
         _audioInputChannel = Channel.CreateBounded<float[]>(new BoundedChannelOptions(15)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
             SingleWriter = true
-        });
+        }, _ => Interlocked.Increment(ref _droppedRawAudioChunkCount));
         _audioProcessingCts = new CancellationTokenSource();
         _audioProcessingTask = Task.Run(() => ProcessAudioLoopAsync(_audioProcessingCts.Token));
 
@@ -467,7 +471,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         _lastEnableVad = _settingsMonitor.CurrentValue.AudioCapture.EnableVad;
         // フレーム蓄積配列は次の処理で作り直す (VAD 切替ではサイズ不変なので配列は再利用する)。
         _frameAccumulator = null;
-        _frameAccumulator24k = null;
+        _frameAccumulatorSend = null;
         // 次セッションの無音 padding バッファは最初のフレームで作り直す。
         _silencePaddingPcm16 = null;
         _skippedSecondsByVad = 0;
@@ -593,13 +597,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         // audio 処理タスクの停止: writer 完了 → cts キャンセル → タスク完了待ち
         _audioInputChannel?.Writer.TryComplete();
         _audioProcessingCts?.Cancel();
-        if (_audioProcessingTask is { } task)
-        {
-            try { await task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
-            catch (TimeoutException) { Logger.Warn("audio 処理ループ停止がタイムアウト"); }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { Logger.Warn("audio 処理ループ停止中の例外", ex); }
-        }
+        await AwaitStoppedAsync(_audioProcessingTask, "audio 処理ループ").ConfigureAwait(false);
         _audioProcessingTask = null;
         _audioProcessingCts?.Dispose();
         _audioProcessingCts = null;
@@ -607,26 +605,15 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
 
         // 自動 Pause 監視ループの停止 (audio 処理停止と独立にキャンセル → 完了待ち)。
         _autoPauseCts?.Cancel();
-        if (!skipAutoPauseTaskAwait && _autoPauseTask is { } apTask)
-        {
-            try { await apTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
-            catch (TimeoutException) { Logger.Warn("自動 Pause タスク停止がタイムアウト"); }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { Logger.Warn("自動 Pause タスク停止中の例外", ex); }
-        }
+        if (!skipAutoPauseTaskAwait)
+            await AwaitStoppedAsync(_autoPauseTask, "自動 Pause タスク").ConfigureAwait(false);
         _autoPauseTask = null;
         _autoPauseCts?.Dispose();
         _autoPauseCts = null;
 
         // リアルタイム stats tick の停止 (Stop ボタン押下後は更新不要)。
         _statsTickCts?.Cancel();
-        if (_statsTickTask is { } stTask)
-        {
-            try { await stTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
-            catch (TimeoutException) { Logger.Warn("stats tick タスク停止がタイムアウト"); }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { Logger.Warn("stats tick タスク停止中の例外", ex); }
-        }
+        await AwaitStoppedAsync(_statsTickTask, "stats tick タスク").ConfigureAwait(false);
         _statsTickTask = null;
         _statsTickCts?.Dispose();
         _statsTickCts = null;
@@ -656,7 +643,8 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         // DroppedAudioChunkCount はキャプチャ → API 送信の Channel<byte[]>(30) で
         // BoundedChannelFullMode.DropOldest によって捨てられた音声チャンク累計。
         // 「字幕が抜ける」報告時に「ローカル NW 詰まりか OpenAI 側遅延か」を切り分ける。
-        Logger.Info($"セッション統計: DroppedAudioChunks={_client.DroppedAudioChunkCount} 完結文emit={Interlocked.Read(ref _completedEmitCount)} partial emit={Interlocked.Read(ref _partialEmitCount)}");
+        // DroppedRawAudioChunks は capture → 処理タスクの Channel<float[]>(15) で DropOldest により捨てられた 100 ms chunk 累計。
+        Logger.Info($"セッション統計: DroppedAudioChunks={_client.DroppedAudioChunkCount} DroppedRawAudioChunks={Interlocked.Read(ref _droppedRawAudioChunkCount)} 完結文emit={Interlocked.Read(ref _completedEmitCount)} partial emit={Interlocked.Read(ref _partialEmitCount)}");
 
         // デバッグ録音セッションを必ず閉じる: ここでは _isRunning は既に false なので SyncDebugRecording が
         // StopSession (WAV ヘッダのサイズ確定書き換え) + WriteFailed 購読解除を行う (idempotent、 未開始なら no-op)。
@@ -665,6 +653,19 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         Logger.Info("翻訳パイプライン停止 完了");
 
         StatsUpdated?.Invoke(this, BuildCurrentStats("停止"));
+    }
+
+    /// <summary>
+    /// 停止中のバックグラウンドタスクを最大 2 秒待つ。 タイムアウトと例外は警告ログに残して握り、
+    /// キャンセルは正常終了として無視する。 タスクが無ければ何もしない。
+    /// </summary>
+    private static async Task AwaitStoppedAsync(Task? task, string name)
+    {
+        if (task is null) return;
+        try { await task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+        catch (TimeoutException) { Logger.Warn($"{name}停止がタイムアウト"); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Logger.Warn($"{name}停止中の例外", ex); }
     }
 
     private void OnAudioDataAvailable(object? sender, AudioDataEventArgs e)
@@ -715,7 +716,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
 
                     if (!audioCaptureSettings.EnableVad)
                     {
-                        // VAD 無効時も 48k → 24k で直接リサンプルして送信する。
+                        // VAD 無効時も 48k → 送信レート (OpenAI 24k / Gemini 16k) で直接リサンプルして送信する。
                         var resampledSend = _sendResampler.Resample(audioData);
                         if (resampledSend.Length > 0)
                         {
@@ -725,8 +726,8 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                     }
                     else
                     {
-                        // VAD 有効: 48kHz raw audio を 16k (VAD判定用) + 24k (送信用) に同時リサンプル
-                        // → 32ms 単位でフレームペア化 → VAD speech 判定区間のみ 24k フレーム送信。
+                        // VAD 有効: 48kHz raw audio を 16k (VAD判定用) + 送信レート (送信用) に同時リサンプル
+                        // → 32ms 単位でフレームペア化 → VAD speech 判定区間のみ送信レートのフレームを送信。
                         // PreRoll + Hangover で発話冒頭/末尾の取りこぼし防止。
                         ProcessAudioWithVadGate(audioData, audioCaptureSettings);
                     }
@@ -789,7 +790,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
             // 完結文ごとに emit + SegmentId 切り替えを行う。
             //
             // 走査範囲: appendStart - 1 から totalLen まで (直前文字のピリオド小数点保護のため -1)。
-            // StringBuilder.indexer は O(1) なので ToString() 不要。
+            // StringBuilder を添字で走査するため ToString() は不要 (チャンクが複数でも走査は線形、 近傍の添字アクセスは小さな定数で済む)。
             int start = 0;
             int scanFrom = Math.Max(0, appendStart - 1);
             for (int i = scanFrom; i < totalLen; i++)
@@ -1210,7 +1211,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         var segmentId = _currentSegmentId;
 
         // /rere 第2R #C1-R2-002 (v1.0.29 候補): 同長 & 同 SegmentId の partial 再 emit を skip する。
-        // 30ms throttle + OnThrottleTimerElapsed の組み合わせで「内容が変わってないのに再 emit」が発火する
+        // 20ms throttle (DeltaThrottle) + OnThrottleTimerElapsed の組み合わせで「内容が変わってないのに再 emit」が発火する
         // ケース (D-7 fallback で partial 経路増加した v1.0.28 以降特に顕著) で、 ToString() の O(L) コピー +
         // SubtitleGenerated 発火 + 下流 UI binding equality 比較 (フル走査) を全部 skip して GC pressure を削減。
         // 比較は StringBuilder の Length で先に行い、 skip する場合は ToString() を呼ばない。
@@ -1533,19 +1534,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     /// </summary>
     private void ReportAudioLevel(ReadOnlySpan<float> samples)
     {
-        float peak = _levelPeakAccum;
-        for (int i = 0; i < samples.Length; i++)
-        {
-            float a = MathF.Abs(samples[i]);
-            if (a > peak) peak = a;
-        }
-        _levelPeakAccum = peak;
-
-        var now = DateTime.UtcNow;
-        if (now - _lastLevelEmitUtc < LevelEmitInterval) return;
-        _lastLevelEmitUtc = now;
-        float db = DspMath.AmplitudeToDb(_levelPeakAccum);
-        _levelPeakAccum = 0f; // スロットル窓をリセット
+        if (!_levelMeter.TryUpdate(samples, out var db)) return;
         AudioLevelUpdated?.Invoke(this, new AudioLevelEventArgs { PeakDb = db });
     }
 
@@ -1693,14 +1682,6 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         catch (Exception ex) { Logger.Error("字幕通知から引き継いだ破棄処理で例外", ex); }
     }
 
-    // TruncateForLog / ShouldLogAtCount は Core/Services/LogFormatting.cs に集約 (rere D1 修正)。
-    // 呼び出し名はそのまま維持し、 中身を委譲する形で 1 箇所管理に統一。
-    private static string TruncateForLog(string? text, int maxLength = LogFormatting.DefaultTruncateLength)
-        => LogFormatting.TruncateForLog(text, maxLength);
-
-    private static bool ShouldLogAtCount(long count)
-        => LogFormatting.ShouldLogAtCount(count);
-
     // SegmentId 専用の短縮ヘルパー (GUID 先頭 8 文字)。 LogFormatting に置く程の汎用性なし。
     private static string ShortSegmentId(string? segmentId, int prefixLength = 8)
     {
@@ -1711,12 +1692,17 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
     // StringBuilder が string の prefix と一致するかを ToString() 経由せず char ごとに比較する。
     // rere C1-P0-001 / A2-001: _lastFinalizedTranscript の StartsWith 比較を ToString() 抜きで実現。
     // O(min(sb.Length, text.Length)) で、 不一致が早期発見できれば更に短縮される。
+    // StringBuilder は複数チャンクになり得るため、 添字アクセス (チャンク探索が入る) ではなく
+    // GetChunks() のチャンクごとに ordinal 比較する。
     private static bool StringBuilderIsPrefixOf(StringBuilder sb, string text)
     {
         if (sb.Length > text.Length) return false;
-        for (int i = 0; i < sb.Length; i++)
+        var remaining = text.AsSpan();
+        foreach (var chunk in sb.GetChunks())
         {
-            if (sb[i] != text[i]) return false;
+            var span = chunk.Span;
+            if (!remaining.StartsWith(span, StringComparison.Ordinal)) return false;
+            remaining = remaining[span.Length..];
         }
         return true;
     }
@@ -1757,7 +1743,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
 
     /// <summary>
     /// StringBuilder 版オーバーロード。 OnTranscriptDelta の O(n²) → O(n) 最適化で
-    /// ToString() を回避して StringBuilder.indexer (O(1)) で直接判定するために追加。
+    /// ToString() を回避して StringBuilder の添字アクセスで直接判定するために追加。
     /// ロジックは string 版と完全に同一。
     /// </summary>
     internal static bool IsSentenceBoundaryAt(StringBuilder sb, int i, int length, bool isFinalContext)
@@ -1904,7 +1890,7 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         _hangoverFramesRemaining = 0;
         _silenceStartUtc = DateTime.MinValue;
         _frameAccumulatorLen = 0;
-        _frameAccumulator24kLen = 0;
+        _frameAccumulatorSendLen = 0;
     }
 
     /// <summary>
@@ -1923,11 +1909,11 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
         // 48k → 送信レート直リサンプル (16k 中継を挟まない。 OpenAI は 24k で Nyquist 12kHz 確保)。
         // 両リサンプラは LatencyMargin を時間ベース (4ms) に揃えてあるので出力は時間同期し、
         // 16k 512sample (32ms) と送信レートの 32ms 分を「同じ時間区間のフレームペア」として取り出せる。
-        var resampled24k = _sendResampler.Resample(audio48kHz);
-        int frameSize24k = _activeSendFrameSamples; // 同じ 32ms を送信レートのサンプルで表す (24kHz なら 768 / 16kHz なら 512)
-        _frameAccumulator24k ??= new float[frameSize24k];
+        var resampledSend = _sendResampler.Resample(audio48kHz);
+        int frameSizeSend = _activeSendFrameSamples; // 同じ 32ms を送信レートのサンプルで表す (24kHz なら 768 / 16kHz なら 512)
+        _frameAccumulatorSend ??= new float[frameSizeSend];
 
-        int off16 = 0, off24 = 0;
+        int off16 = 0, offSend = 0;
         while (true)
         {
             // 16k 側を accumulator に積む
@@ -1938,25 +1924,25 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                 _frameAccumulatorLen += copy16;
                 off16 += copy16;
             }
-            // 24k 側も同様
-            int copy24 = Math.Min(frameSize24k - _frameAccumulator24kLen, resampled24k.Length - off24);
-            if (copy24 > 0)
+            // 送信レート側も同様
+            int copySend = Math.Min(frameSizeSend - _frameAccumulatorSendLen, resampledSend.Length - offSend);
+            if (copySend > 0)
             {
-                Array.Copy(resampled24k, off24, _frameAccumulator24k, _frameAccumulator24kLen, copy24);
-                _frameAccumulator24kLen += copy24;
-                off24 += copy24;
+                Array.Copy(resampledSend, offSend, _frameAccumulatorSend, _frameAccumulatorSendLen, copySend);
+                _frameAccumulatorSendLen += copySend;
+                offSend += copySend;
             }
 
             // 両方のフレームが揃ったらペアで処理
-            if (_frameAccumulatorLen == frameSize16k && _frameAccumulator24kLen == frameSize24k)
+            if (_frameAccumulatorLen == frameSize16k && _frameAccumulatorSendLen == frameSizeSend)
             {
-                ProcessVadFrame(_frameAccumulator, _frameAccumulator24k, settings);
+                ProcessVadFrame(_frameAccumulator, _frameAccumulatorSend, settings);
                 _frameAccumulatorLen = 0;
-                _frameAccumulator24kLen = 0;
+                _frameAccumulatorSendLen = 0;
                 continue; // 次のフレームペアを処理
             }
             // 進捗無し (src 消費しきり、 両アキュも未満) → 次の chunk まで待つ
-            if (copy16 == 0 && copy24 == 0) break;
+            if (copy16 == 0 && copySend == 0) break;
         }
     }
 
@@ -2189,14 +2175,14 @@ public sealed class TranslationPipelineService : ITranslationPipelineService, IA
                 StatsUpdated?.Invoke(this, BuildCurrentStats(string.Empty));
 
                 // /rere F-001 対応: 1 分周期で並列 2 系統リサンプラの同期状態を健康診断ログに残す。
-                // `_frameAccumulatorLen` (16k VAD 側) と `_frameAccumulator24kLen` (24k 送信側) が
+                // `_frameAccumulatorLen` (16k VAD 側) と `_frameAccumulatorSendLen` (送信レート側) が
                 // 期待値 0 (= ペア処理直後) で停滞すべきところ、 一方だけ恒常的に > 0 で蓄積していたら
                 // LatencyMargin の時間ベース揃え (4ms) が破綻しているサイン。 「字幕が遅れて出る」 報告時の
                 // 原因切り分けで使う。 lock 取らず int 読み取りは atomic (race read は health 用途で許容)。
                 tickCount++;
                 if (tickCount % 60 == 0)
                 {
-                    Logger.Info($"リサンプラ同期状態: VADacc={_frameAccumulatorLen}/{_vad.RequiredFrameSize}, 送信24kacc={_frameAccumulator24kLen} (値が << フレームサイズなら正常)");
+                    Logger.Info($"リサンプラ同期状態: VADacc={_frameAccumulatorLen}/{_vad.RequiredFrameSize}, 送信acc={_frameAccumulatorSendLen} (値が << フレームサイズなら正常)");
                 }
             }
             catch (OperationCanceledException)

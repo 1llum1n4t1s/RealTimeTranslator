@@ -17,19 +17,16 @@ namespace RealTimeTranslator.Core.Services;
 /// </summary>
 public sealed class AudioLevelMonitor : IAudioLevelMonitor
 {
-    private static readonly TimeSpan EmitInterval = TimeSpan.FromMilliseconds(50);
-
     private readonly IAudioCaptureService _capture;
     private readonly InputGainStage _gain = new(0f);
     private readonly System.Threading.Lock _stateLock = new();
+    private readonly PeakLevelMeter _meter = new();
 
-    private DateTime _lastEmitUtc = DateTime.MinValue;
-    private float _peakAccum;
     private bool _isMonitoring;
     private bool _isDisposed;
-    // キャプチャ開始リトライ (StartCaptureWithRetryAsync は cancel まで 1 秒間隔で無限リトライする) を
+    // キャプチャ開始リトライ (StartCaptureWithRetryAsync は cancel されなければ 1 秒間隔で最大 30 回まで再試行する) を
     // プロセス切替/停止時に確実に止めるための CTS。 これがないと音声未再生プロセス選択時にバックグラウンドで
-    // 永久リトライが残り、 次の Start のループと _capture を競合する。
+    // 最大 30 秒ほどリトライが残り、 次の Start のループと _capture を競合する。
     private CancellationTokenSource? _cts;
     // Codex 指摘 [3329103853] 対応: Start/Stop を直列化して「停止完了前に同じ _capture で再開」レースを防ぐ。
     // Stop が投げたバックグラウンド StopCapture (WASAPI native 待ち) を、 次の Start が必ず await してから
@@ -73,7 +70,7 @@ public sealed class AudioLevelMonitor : IAudioLevelMonitor
         Stop();
 
         // このプレビュー専用の CTS を作り、 外部トークンとリンクする。 所有権はこの StartAsync にあり、
-        // finally で dispose する。 Stop は _cts 経由で cancel だけ行う (無限リトライ + ゲート待ちを確実に終わらせる)。
+        // finally で dispose する。 Stop は _cts 経由で cancel だけ行う (リトライ + ゲート待ちを確実に終わらせる)。
         var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         lock (_stateLock) { _cts = cts; }
 
@@ -118,8 +115,7 @@ public sealed class AudioLevelMonitor : IAudioLevelMonitor
                 if (isCurrent)
                 {
                     _isMonitoring = started;
-                    _lastEmitUtc = DateTime.MinValue;
-                    _peakAccum = 0f;
+                    _meter.Reset();
                 }
                 else if (started)
                 {
@@ -226,19 +222,7 @@ public sealed class AudioLevelMonitor : IAudioLevelMonitor
         var span = e.AudioData.AsSpan();
         _gain.Process(span);
 
-        float peak = _peakAccum;
-        for (int i = 0; i < span.Length; i++)
-        {
-            float a = MathF.Abs(span[i]);
-            if (a > peak) peak = a;
-        }
-        _peakAccum = peak;
-
-        var now = DateTime.UtcNow;
-        if (now - _lastEmitUtc < EmitInterval) return;
-        _lastEmitUtc = now;
-        float db = DspMath.AmplitudeToDb(_peakAccum);
-        _peakAccum = 0f;
+        if (!_meter.TryUpdate(span, out var db)) return;
         LevelUpdated?.Invoke(this, new AudioLevelEventArgs { PeakDb = db });
     }
 

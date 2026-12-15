@@ -156,8 +156,9 @@ public partial class OverlayViewModel : ObservableObject, IDisposable
     /// <summary>
     /// /opop N1-003: コンストラクタ引数を required (non-nullable) に変更 (v1.0.33)。
     /// 旧実装は `optionsMonitor = null` フォールバックで OverlaySettings 空インスタンスを作る経路があり、
-    /// 「テスト用に new OverlayViewModel() できる」ためのワークアラウンドだった。 実際の呼び出し元は DI のみ
-    /// (App.axaml.cs で IOptionsMonitor 必ず注入) で、 テストも new していない (Grep 確認済) ため required 化で安全。
+    /// 「テスト用に new OverlayViewModel() できる」ためのワークアラウンドだった。 本番の呼び出し元は DI のみ
+    /// (App.axaml.cs で IOptionsMonitor 必ず注入)。 テスト (InputLevelMeter.test.cs など) は
+    /// IOptionsMonitor を渡して new している。
     /// </summary>
     public OverlayViewModel(IOptionsMonitor<AppSettings> optionsMonitor)
     {
@@ -220,20 +221,18 @@ public partial class OverlayViewModel : ObservableObject, IDisposable
         });
     }
 
+    // DispatcherTimer の Tick は UI スレッドで動くため、 Post せずその場で処理する。
     private void CleanupOldSubtitles(object? sender, EventArgs e)
     {
-        Dispatcher.UIThread.Post(() =>
+        lock (_subtitlesLock)
         {
-            lock (_subtitlesLock)
+            var now = Stopwatch.GetTimestamp();
+            for (var i = Subtitles.Count - 1; i >= 0; i--)
             {
-                var now = Stopwatch.GetTimestamp();
-                for (var i = Subtitles.Count - 1; i >= 0; i--)
-                {
-                    if (Subtitles[i].ShouldRemove(now))
-                        Subtitles.RemoveAt(i);
-                }
+                if (Subtitles[i].ShouldRemove(now))
+                    Subtitles.RemoveAt(i);
             }
-        });
+        }
     }
 
     public void ClearSubtitles()
@@ -247,7 +246,22 @@ public partial class OverlayViewModel : ObservableObject, IDisposable
         });
     }
 
-    public void ReloadSettings()
+    /// <summary>保持中の設定 (hot reload で受け取った最新の <see cref="OverlaySettings"/>) を UI スレッドで再適用する。</summary>
+    public void ReloadSettings() => PostApplySettings();
+
+    /// <summary>
+    /// 渡された最新の <see cref="OverlaySettings"/> に差し替えてから UI スレッドで再適用する。
+    /// 保存直後に呼ぶ側 (SettingsViewModel) が、 直近の hot reload で受け取った古いインスタンスを
+    /// 再適用して表示が一瞬巻き戻るのを避けるために使う。
+    /// </summary>
+    public void ReloadSettings(OverlaySettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _settings = settings;
+        PostApplySettings();
+    }
+
+    private void PostApplySettings()
     {
         Dispatcher.UIThread.Post(() =>
         {

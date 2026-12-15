@@ -549,6 +549,41 @@ public sealed class GeminiLiveClientAdversarialTests
 
     [TestMethod]
     [TestCategory("Adversarial")]
+    public void base64長のUTF8版はstring版と同じ値を返す()
+    {
+        Assert.AreEqual(0L, GeminiLiveClient.Base64DecodedLength(ReadOnlySpan<byte>.Empty));
+        foreach (var length in new[] { 1, 2, 3, 4, 5, 24000, 24001, 24002 })
+        {
+            var encoded = Convert.ToBase64String(new byte[length]);
+            var stringResult = GeminiLiveClient.Base64DecodedLength(encoded);
+            Assert.AreEqual((long)length, stringResult, $"padding を含む string 版の前提 (length={length})");
+            var utf8Result = GeminiLiveClient.Base64DecodedLength(Encoding.UTF8.GetBytes(encoded));
+            Assert.AreEqual(stringResult, utf8Result, $"length={length}");
+        }
+    }
+
+    [TestMethod]
+    [TestCategory("Adversarial")]
+    public void 出力音声はescapeを含むinlineDataでも同じ秒数になる()
+    {
+        using var client = new GeminiLiveClient();
+        // 先頭の 'A' を A で escape する (生 UTF-8 経路ではなく GetString 経路になる)。
+        var half = Convert.ToBase64String(new byte[24000]);
+        var escaped = "\\u0041" + half[1..];
+        var json = "{\"serverContent\":{\"modelTurn\":{\"parts\":[{\"inlineData\":{\"data\":\"" + escaped + "\"}}]}}}";
+
+        Process(client, json);
+        Assert.AreEqual(0.5, client.ModelOutputAudioSeconds, 1e-9);
+
+        // padding 1 / 2 の escape: '=' を = にしても長さは同じ。
+        var padded = "AA\\u003d\\u003d";
+        var paddedJson = "{\"serverContent\":{\"modelTurn\":{\"parts\":[{\"inlineData\":{\"data\":\"" + padded + "\"}}]}}}";
+        Process(client, paddedJson);
+        Assert.AreEqual(0.5 + 1.0 / 48000, client.ModelOutputAudioSeconds, 1e-9);
+    }
+
+    [TestMethod]
+    [TestCategory("Adversarial")]
     public void usageMetadataの出力音声トークンがあれば秒数に優先する()
     {
         using var client = new GeminiLiveClient();

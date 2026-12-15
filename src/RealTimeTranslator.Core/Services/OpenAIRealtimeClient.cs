@@ -10,8 +10,6 @@ using RealTimeTranslator.Core.Models;
 
 namespace RealTimeTranslator.Core.Services;
 
-// ConnectionState は Core.Models に移動済（Interface→Services 逆方向依存を解消するため）。
-
 public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
 {
     private static readonly ILog Logger = LogManager.GetLogger<OpenAIRealtimeClient>();
@@ -85,7 +83,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
     // OpenAI Realtime Translation API がどんな event を返してくるか分からない状況で、
     // 「文が区切られず長文化する」原因を切り分けるためのフィールド。
     private readonly HashSet<string> _seenEventTypes = new(StringComparer.Ordinal);
-    private readonly object _seenEventTypesLock = new();
+    private readonly Lock _seenEventTypesLock = new();
     // rere A1-003 / M-3: 上限 256 件で打ち切り、 異常な type 注入で OOM になる経路を遮断。
     // OpenAI Realtime API の実 event 種別は数十なので 256 で余裕、 実用上の影響なし。
     private const int MaxSeenEventTypes = 256;
@@ -98,7 +96,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
     //       後発の別系統は skip する。 単発フィールドで保持して辞書増殖を避ける。
     private string? _lastTranscriptResponseId;
     private string? _lastTranscriptEventGroup;
-    private readonly object _transcriptDedupeLock = new();
+    private readonly Lock _transcriptDedupeLock = new();
     // 受信したdelta件数（done発火時の診断のため）
     private long _totalDeltaCount;
     private long _totalDoneCount;
@@ -243,15 +241,9 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
         var reader = channel.Reader;
         var writer = channel.Writer;
 
-        // /rere #C2-005 修正 (v1.0.28): BoundedChannelFullMode.DropOldest 仕様では writer.TryWrite が
-        // 「Channel.Complete 後」以外は常に true を返す。 古いものが捨てられたかは TryWrite の戻り値だけでは
-        // 判定できないため、 write の直前に reader.Count が capacity (SendChannelCapacity=30) に達しているか
-        // をチェックする。
-        // /rere 第2R #B1-R2-004 (v1.0.29 候補): 二重カウント解消 either-or 構造化。
-        // 旧実装は ① capacity 到達で +1、 ② TryWrite false で +1 の独立 2 段で、 Disconnect/Channel.Complete
-        // 直後の write が capacity 到達状態のまま失敗すると同じ 1 件で +2 される race があった。
-        // either-or にして、 通常運転 (Connected) は capacity チェックのみ、 Complete 経路の TryWrite=false は
-        // 別カウントとして区別する。
+        // DropOldest の writer.TryWrite は Channel.Complete 後以外は常に true を返し、古い 1 件が捨てられたかを
+        // 戻り値では判定できない。write の直前に reader.Count が capacity (SendChannelCapacity) に達しているかを見る。
+        // 同じ 1 件を二重に数えないよう、通常運転は capacity 到達だけ、Complete 後の TryWrite=false は別に 1 件として数える。
         bool wasFull = reader.Count >= SendChannelCapacity;
         if (!writer.TryWrite(pcm16Audio))
         {
@@ -629,11 +621,8 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
 
     private async Task SendLoopAsync(CancellationToken ct)
     {
-        // ホットパス最適化:
-        // 旧: 匿名型 -> JsonSerializer.Serialize (string) -> Encoding.UTF8.GetBytes (byte[]) -> SendAsync
-        //   1 メッセージあたり ~25KB 以上を Gen0 ヒープに通過させていた。
-        // 新: ArrayBufferWriter<byte> + Utf8JsonWriter で UTF8 byte に直書き、ループ間で再利用。
-        //   string 中間表現と byte[] コピーを排除し、Base64 string のみが allocate される（こちらは後の最適化対象）。
+        // ホットパス: ArrayBufferWriter<byte> + Utf8JsonWriter で UTF-8 へ直接書き、ループ間で再利用する。
+        // base64 も WriteBase64String で直接書くため、string や byte[] の中間確保は無い。
         var bufferWriter = new ArrayBufferWriter<byte>(initialCapacity: 8192);
         var jsonWriter = new Utf8JsonWriter(bufferWriter, new JsonWriterOptions { SkipValidation = true });
         // バッチ送信用: キューに溜まった複数チャンクの PCM16 を連結して 1 回の WebSocket send にまとめる。
@@ -647,18 +636,8 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
             {
                 if (_ws is not { State: WebSocketState.Open }) continue;
 
-                // キューに溜まっている追加チャンクをドレインして連結 (バッチ送信)。
-                // TryRead は非ブロッキングなので、キューが空なら即 false で firstChunk のみ送信。
-                audioBatch.ResetWrittenCount();
-                var span = audioBatch.GetSpan(firstChunk.Length);
-                firstChunk.CopyTo(span);
-                audioBatch.Advance(firstChunk.Length);
-                while (_sendChannel.Reader.TryRead(out var extraChunk))
-                {
-                    span = audioBatch.GetSpan(extraChunk.Length);
-                    extraChunk.CopyTo(span);
-                    audioBatch.Advance(extraChunk.Length);
-                }
+                // キューに溜まっている追加チャンクをドレインして連結 (バッチ送信)。キューが空なら firstChunk のみ。
+                SendBatchDrainer.Drain(audioBatch, firstChunk, _sendChannel.Reader);
 
                 bufferWriter.ResetWrittenCount();
                 jsonWriter.Reset(bufferWriter);
@@ -765,9 +744,8 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
         }
         finally
         {
-            // rere M-4: messageStream は using var → var に変更したので明示 Dispose
             messageStream.Dispose();
-            // /opop P1-MEM-C (v1.0.33): ArrayPool で借りた buffer を返却。 audio JSON のみで機微性低、 clearArray:false。
+            // ArrayPool で借りた buffer を返却する。音声 JSON のみで機微性が低いため clearArray は false。
             System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
         }
 
@@ -902,9 +880,9 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
                         var count = Interlocked.Increment(ref _totalDeltaCount);
                         // 頻度抑制: delta は 1 文字〜数文字単位で高頻度に来るため、 全件 Info にすると
                         // ログが爆発する。 1, 10, 50, 100, ... と間引いて累計と直近 delta を観測する。
-                        if (ShouldLogAtCount(count))
+                        if (LogFormatting.ShouldLogAtCount(count))
                         {
-                            Logger.Info($"transcript.delta #{count}: type='{type}' 直近delta='{TruncateForLog(deltaStr, 20)}' 直近delta長={deltaStr.Length}");
+                            Logger.Info($"transcript.delta #{count}: type='{type}' 直近delta='{LogFormatting.TruncateForLog(deltaStr, 20)}' 直近delta長={deltaStr.Length}");
                         }
                         TranscriptDeltaReceived?.Invoke(deltaStr);
                     }
@@ -929,7 +907,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
 
                     var doneCount = Interlocked.Increment(ref _totalDoneCount);
                     var deltaCount = Interlocked.Read(ref _totalDeltaCount);
-                    Logger.Info($"transcript.done 受信: type='{type}' transcript長={transcript.Length} 内容='{TruncateForLog(transcript)}' 累計done={doneCount} 累計delta={deltaCount}");
+                    Logger.Info($"transcript.done 受信: type='{type}' transcript長={transcript.Length} 内容='{LogFormatting.TruncateForLog(transcript)}' 累計done={doneCount} 累計delta={deltaCount}");
 
                     TranscriptCompleted?.Invoke(transcript);
                     break;
@@ -993,7 +971,7 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
                     // (b) ログサイズ膨張で disk 圧迫の攻撃面、 の 2 点でリスクがある。
                     // 既存の他ログ (transcript.delta / .done 等) は TruncateForLog(40) 経由なので、
                     // ここだけ無防備だったポリシー不整合を解消。
-                    Logger.Error($"OpenAI API エラー (kind={kind} code='{errorCode}'): {TruncateForLog(originalMessage)}");
+                    Logger.Error($"OpenAI API エラー (kind={kind} code='{errorCode}'): {LogFormatting.TruncateForLog(originalMessage)}");
 
                     if (ex.IsFatal)
                     {
@@ -1057,12 +1035,8 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
                 }
 
                 SetState(ConnectionState.Reconnecting);
-                var shift = Math.Min(currentAttempt - 1, 30);
-                var baseDelay = (int)Math.Min((long)_settings.ReconnectDelayMs << shift, 30000L);
-                // 同期再接続で OpenAI 側に集中アクセスしないよう ±20% の jitter を加える。
-                // Random.Shared は thread-safe (.NET 6+)。
-                var jitterPercent = (Random.Shared.NextDouble() * 0.4) - 0.2;
-                var delay = (int)Math.Clamp(baseDelay * (1.0 + jitterPercent), 100, 30000);
+                var baseDelay = ReconnectBackoff.ComputeBaseDelayMs(currentAttempt, _settings.ReconnectDelayMs);
+                var delay = ReconnectBackoff.ApplyJitter(baseDelay, Random.Shared.NextDouble());
                 // 予定更新の初回は障害回復待ちが不要。失敗後の再試行は通常の backoff を使う。
                 if (skipInitialDelay)
                 {
@@ -1167,14 +1141,4 @@ public sealed class OpenAIRealtimeClient : Interfaces.IRealtimeSpeechTranslator
             return true;
         }
     }
-
-    // ログ整形ヘルパーは Core/Services/LogFormatting.cs に集約 (rere D1 修正)。
-    // TruncateForLog / ShouldLogAtCount は static usings で簡潔化できるが、
-    // 全 caller の Logger 呼び出しを 1 箇所ずつ修正する必要があるため、
-    // ここでは local using で受けて短縮名のままにする。
-    private static string TruncateForLog(string? text, int maxLength = LogFormatting.DefaultTruncateLength)
-        => LogFormatting.TruncateForLog(text, maxLength);
-
-    private static bool ShouldLogAtCount(long count)
-        => LogFormatting.ShouldLogAtCount(count);
 }

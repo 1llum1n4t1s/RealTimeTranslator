@@ -16,15 +16,6 @@ public sealed class OpenAIRealtimeClientAdversarialTests
     // 🔀 カテゴリ4: 状態遷移の矛盾（State Machine Abuse）
     // ═══════════════════════════════════════════════════════════════
 
-    /// <adversarial category="state" severity="high" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void InitialState_ShouldBeDisconnected()
-    {
-        using var client = new OpenAIRealtimeClient();
-        Assert.AreEqual(ConnectionState.Disconnected, client.State);
-    }
-
     /// <summary>
     /// 再接続を許可しない設定 (ボイス通訳の MaxReconnectAttempts = 0) では、初回接続中に
     /// ネットワーク復帰を検知しても再接続ループを起動しない。起動すると試行 1 回目で上限超過と
@@ -60,16 +51,6 @@ public sealed class OpenAIRealtimeClientAdversarialTests
     /// <adversarial category="state" severity="high" />
     [TestMethod]
     [TestCategory("Adversarial")]
-    public async Task DisconnectAsync_BeforeConnect_ShouldNotCrash()
-    {
-        await using var client = new OpenAIRealtimeClient();
-        await client.DisconnectAsync();
-        Assert.AreEqual(ConnectionState.Disconnected, client.State);
-    }
-
-    /// <adversarial category="state" severity="high" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
     public async Task DisconnectAsync_DoubleCalled_ShouldNotCrash()
     {
         await using var client = new OpenAIRealtimeClient();
@@ -94,16 +75,6 @@ public sealed class OpenAIRealtimeClientAdversarialTests
     public void SendAudio_BeforeConnect_ShouldNotCrash()
     {
         using var client = new OpenAIRealtimeClient();
-        client.SendAudio(new byte[4800]);
-    }
-
-    /// <adversarial category="state" severity="high" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public async Task SendAudio_AfterDisconnect_ShouldNotCrash()
-    {
-        await using var client = new OpenAIRealtimeClient();
-        await client.DisconnectAsync();
         client.SendAudio(new byte[4800]);
     }
 
@@ -137,11 +108,9 @@ public sealed class OpenAIRealtimeClientAdversarialTests
         typeof(OpenAIRealtimeClient).GetField("_lastTranscriptResponseId", flags)!.SetValue(client, "response-previous");
         typeof(OpenAIRealtimeClient).GetField("_lastTranscriptEventGroup", flags)!.SetValue(client, "audio_transcript");
 
-        // 例外型は環境（OS / .NET ランタイム）依存で WebSocketException 以外
-        // （SocketException / HttpRequestException 等）になることがあるため、型は固定せず
-        // 「失敗イベントが通知され、状態が Connected にならない」ことだけを検証する。
-        try { await client.ConnectAsync(settings); }
-        catch { /* 接続失敗は想定通り */ }
+        // 許可外 host (localhost) は ValidateEndpoint が通信前に InvalidOperationException で拒否するため、
+        // 例外型は環境に依存しない。初回接続失敗後の後始末とセッション統計のリセットを検証する。
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => client.ConnectAsync(settings));
 
         Assert.AreNotEqual(ConnectionState.Connected, client.State, "失敗時に Connected 状態にはならない");
 
@@ -268,45 +237,31 @@ public sealed class OpenAIRealtimeClientAdversarialTests
     // 🗡️ カテゴリ1: 境界値・極端入力（Boundary Assault）
     // ═══════════════════════════════════════════════════════════════
 
-    /// <adversarial category="boundary" severity="medium" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void SendAudio_EmptyArray_ShouldNotCrash()
-    {
-        using var client = new OpenAIRealtimeClient();
-        client.SendAudio([]);
-    }
-
-    /// <adversarial category="boundary" severity="medium" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void SendAudio_LargePayload_ShouldNotCrash()
-    {
-        using var client = new OpenAIRealtimeClient();
-        client.SendAudio(new byte[1_000_000]);
-    }
-
+    /// <summary>
+    /// rere A2-002: API キー (Authorization ヘッダー) を送る前に、許可外の endpoint を InvalidOperationException で拒否する。
+    /// 許可リスト・wss 限定・user-info 拒否のどれを外しても、いずれかの行が通信へ進んで例外型が変わる。
+    /// </summary>
     /// <adversarial category="boundary" severity="high" />
     [TestMethod]
     [TestCategory("Adversarial")]
     [Timeout(10000)]
-    public async Task ConnectAsync_EmptyApiKey_ShouldFail()
+    [DataRow("wss://evil.example/v1/realtime", DisplayName = "許可外ホスト")]
+    [DataRow("wss://localhost:1", DisplayName = "localhost")]
+    [DataRow("wss://api.openai.com.evil.example/v1/realtime", DisplayName = "許可ホストを前方に含む別ドメイン")]
+    [DataRow("ws://api.openai.com/v1/realtime", DisplayName = "平文 ws スキーム")]
+    [DataRow("wss://user:pass@api.openai.com/v1/realtime", DisplayName = "user-info 付き")]
+    public async Task ConnectAsync_DisallowedEndpoint_ShouldThrowInvalidOperationBeforeConnecting(string endpoint)
     {
         await using var client = new OpenAIRealtimeClient();
         var settings = new OpenAIRealtimeSettings
         {
-            ApiKey = "",
-            Endpoint = "wss://localhost:1",
+            ApiKey = "sk-fake-key",
+            Endpoint = endpoint,
             Model = "test"
         };
 
-        // 接続は失敗するが、空APIキーでもクラッシュしない
-        // 例外型は環境依存（WebSocketException / SocketException / HttpRequestException 等）のため固定しない
-        Exception? caught = null;
-        try { await client.ConnectAsync(settings); }
-        catch (Exception ex) { caught = ex; }
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => client.ConnectAsync(settings));
 
-        Assert.IsNotNull(caught, "空APIキーまたは無効エンドポイントで接続が失敗するべき");
         Assert.AreNotEqual(ConnectionState.Connected, client.State);
     }
 
@@ -343,22 +298,6 @@ public sealed class OpenAIRealtimeClientAdversarialTests
     [TestMethod]
     [TestCategory("Adversarial")]
     [Timeout(10000)]
-    public void SendAudio_ConcurrentCalls_ShouldNotCrash()
-    {
-        using var client = new OpenAIRealtimeClient();
-        // 未接続状態で並行SendAudio — すべて静かにドロップされるべき
-        var tasks = Enumerable.Range(0, 20).Select(_ => Task.Run(() =>
-        {
-            for (int j = 0; j < 100; j++)
-                client.SendAudio(new byte[4800]);
-        })).ToArray();
-        Task.WaitAll(tasks);
-    }
-
-    /// <adversarial category="concurrency" severity="high" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    [Timeout(10000)]
     public async Task DisconnectAsync_ConcurrentCalls_ShouldNotDeadlock()
     {
         await using var client = new OpenAIRealtimeClient();
@@ -374,6 +313,8 @@ public sealed class OpenAIRealtimeClientAdversarialTests
     /// <adversarial category="resource" severity="medium" />
     [TestMethod]
     [TestCategory("Adversarial")]
+    // プロセス全体の GC.GetTotalMemory 差分を見るため、他テストの割り当てと並列に動かさない。
+    [DoNotParallelize]
     public async Task CreateAndDispose_RepeatedCycles_ShouldNotLeakResources()
     {
         var before = GC.GetTotalMemory(true);
@@ -390,33 +331,4 @@ public sealed class OpenAIRealtimeClientAdversarialTests
             $"50サイクル後のメモリ成長が異常: {growth / 1024.0:F0}KB");
     }
 
-    /// <adversarial category="resource" severity="high" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    [Timeout(10000)]
-    public void SendAudio_FloodBeforeConnect_ShouldDropGracefully()
-    {
-        using var client = new OpenAIRealtimeClient();
-        // 未接続状態で大量送信 — Channel未作成なので全部ドロップ
-        for (int i = 0; i < 10_000; i++)
-            client.SendAudio(new byte[4800]);
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    // 🌪️ カテゴリ6: 環境異常（Environmental Chaos）
-    // ═══════════════════════════════════════════════════════════════
-
-    /// <adversarial category="chaos" severity="medium" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void OpenAIRealtimeSettings_Defaults_ShouldBeValid()
-    {
-        var settings = new OpenAIRealtimeSettings();
-        Assert.AreEqual("", settings.ApiKey);
-        Assert.AreEqual("ja", settings.OutputLanguage);
-        Assert.AreEqual("gpt-realtime-translate", settings.Model);
-        Assert.IsTrue(settings.Endpoint.StartsWith("wss://"));
-        Assert.IsTrue(settings.ReconnectDelayMs > 0);
-        Assert.IsTrue(settings.MaxReconnectAttempts > 0);
-    }
 }

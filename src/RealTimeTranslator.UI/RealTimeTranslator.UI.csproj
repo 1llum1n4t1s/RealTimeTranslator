@@ -20,11 +20,6 @@
     <PackageReference Include="Avalonia" Version="12.2.1" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
-    <!-- Avalonia.Fonts.Inter は App.axaml の FontFamily チェーンに含まれず実利用ゼロ確認済 (rere B-1) -->
-    <!-- 同梱日本語フォント 5 種で字幕装飾、 システム既定 (Yu Gothic UI / Segoe UI / Microsoft YaHei) でLatin 文字も解決可能 -->
-    <!-- <PackageReference Include="Avalonia.Fonts.Inter" Version="12.0.3" /> -->
-    <!-- ↑ 削除済み。 絵文字 / Latin fallback で問題があれば復活してください -->
-
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.1" />
@@ -58,7 +53,7 @@
     <!--
       字幕オーバーレイで使う日本語フォントを埋め込みリソースとして同梱する。
       ライセンス: 全フォントとも SIL Open Font License 1.1 (詳細は Assets/Fonts/LICENSES/OFL.txt)。
-      ViewModel 側で "avares://RealTimeTranslator.UI/Assets/Fonts/<file>.ttf#<Family>" で参照する。
+      ViewModel 側で "avares://RealTimeTranslator.UI/Assets/Fonts#<Family>" (フォルダー指定 + ファミリ名) で参照する。
       合計サイズ約 38MB のため、配布 self-contained zip がそのぶん大きくなる点に注意。
     -->
     <AvaloniaResource Include="Assets\Fonts\*.ttf" />
@@ -70,7 +65,7 @@
   <!--
     Build / Publish 時に settings.json を出力先に生成する処理は削除した。
     settings.json は実行時に SettingsService.MigrateLegacySettingsIfNeeded() が
-    %LocalAppData%/RealTimeTranslator/ に settings.default.json から初期化する。
+    %APPDATA%/RealTimeTranslator/ (Roaming) に settings.default.json から初期化する。
     Publish 配布物に settings.json を含めると開発者ローカルの API キーが混入するリスクが
     あるため（A3-002 / 過去のサプライチェーン事故ケース）、配布物には .default のみ含める。
   -->

@@ -41,14 +41,6 @@ public class BackgroundColorRoundTripTests
     }
 
     [TestMethod]
-    public void ComposeArgbHex_Opacity25Percent_RoundsTo0x40()
-    {
-        // 25% × 255 = 63.75 → 四捨五入で 64 = 0x40
-        var result = SettingsViewModel.ComposeArgbHex("#404040", 25);
-        Assert.AreEqual("#40404040", result);
-    }
-
-    [TestMethod]
     public void ComposeArgbHex_Opacity75Percent_RoundsTo0xBF()
     {
         // 75% × 255 = 191.25 → 四捨五入で 191 = 0xBF

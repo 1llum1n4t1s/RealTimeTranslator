@@ -39,7 +39,7 @@ public sealed class AudioLevelMonitorTests
         public void Dispose() { }
 
         public void Raise(float[] samples)
-            => AudioDataAvailable?.Invoke(this, new AudioDataEventArgs(samples, DateTime.Now));
+            => AudioDataAvailable?.Invoke(this, new AudioDataEventArgs(samples));
     }
 
     private static AudioLevelMonitor CreateMonitor(out RaisingAudioCaptureService capture)

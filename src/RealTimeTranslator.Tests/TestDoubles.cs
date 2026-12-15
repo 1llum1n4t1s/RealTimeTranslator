@@ -20,7 +20,7 @@ internal sealed class TestAudioCaptureService : IAudioCaptureService
 #pragma warning restore CS0067
     /// <summary>48 kHz mono float の音声チャンクを pipeline へ流す (VAD 無効経路の検証用)。</summary>
     public void RaiseAudio(float[] audio48kHz)
-        => AudioDataAvailable?.Invoke(this, new AudioDataEventArgs(audio48kHz, DateTime.Now));
+        => AudioDataAvailable?.Invoke(this, new AudioDataEventArgs(audio48kHz));
     public Task<bool> StartCaptureWithRetryAsync(int processId, CancellationToken cancellationToken) => Task.FromResult(true);
     public void StopCapture() => StopCaptureCallCount++;
     public void ApplySettings(AudioCaptureSettings settings) { }

@@ -23,4 +23,4 @@
 
 `AudioCaptureService` の WASAPI callback は native buffer を `ArrayPool` へコピーし、source format から float / mono へ変換して診断と100 ms chunk 化を行い、イベントで通知します。`TranslationPipelineService` のイベントハンドラは受け取ったチャンクを bounded raw-audio channel へ enqueue するだけにし、DSP、VAD、ネットワーク送信は専用 processing task で行います。
 
-処理が追いつかない場合は raw-audio channel と client の送信 channel が古いチャンクを捨て、無制限な遅延とメモリ増加を防ぎます。`DroppedAudioChunkCount` が数えるのは client の送信 channel 側の drop であり、raw-audio channel 側の drop は個別計測していません。
+処理が追いつかない場合は raw-audio channel と client の送信 channel が古いチャンクを捨て、無制限な遅延とメモリ増加を防ぎます。`DroppedAudioChunkCount` が数えるのは client の送信 channel 側の drop です。raw-audio channel 側の drop は pipeline が `itemDropped` コールバックで `Interlocked` により件数だけ数え、セッション終了時の統計ログ（`DroppedRawAudioChunks`）に出します。

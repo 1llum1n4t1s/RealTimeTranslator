@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using RealTimeTranslator.Core.Interfaces;
@@ -195,7 +194,7 @@ public sealed class VoicePlaybackService : IVoicePlaybackService
         public string DeviceId { get; } = deviceId;
         public bool Active => Volatile.Read(ref _active) != 0;
         public WasapiPlayer? Player { get; private set; }
-        public OutputBuffer? Output { get; private set; }
+        public VoiceOutputRingBuffer? Output { get; private set; }
 
         public void Initialize()
         {
@@ -204,7 +203,11 @@ public sealed class VoicePlaybackService : IVoicePlaybackService
             if (!IsPlaybackDevice(_device))
                 throw new InvalidOperationException("選択した試聴機器が使用できません。ヘッドホンまたはスピーカーを選び直してください。");
             Player = new WasapiPlayerBuilder().WithDevice(_device).WithSharedMode().WithLatency(20).Build();
-            Output = new OutputBuffer(Player.DeviceMixFormat.SampleRate);
+            Output = new VoiceOutputRingBuffer(
+                Player.DeviceMixFormat.SampleRate,
+                "試聴音声が2秒の上限を超えたため、試聴を停止しました。",
+                "試聴中に音声のサンプリングレートが変更されました。",
+                includeOverflowDiagnostics: false);
             Player.Init(Output);
         }
 
@@ -225,93 +228,6 @@ public sealed class VoicePlaybackService : IVoicePlaybackService
             finally
             {
                 _device?.Dispose();
-            }
-        }
-    }
-
-    /// <summary>PCM16 mono を機器の周波数へ変換し、最大2秒だけ保持する。</summary>
-    private sealed class OutputBuffer(int sampleRate) : IWaveProvider
-    {
-        private readonly object _sync = new();
-        private readonly float[] _buffer = new float[sampleRate * 2];
-        private int _start;
-        private int _count;
-        private int _nonSilentSamples;
-        private bool _muted;
-        private int _inputSampleRate;
-        private StreamingResampler? _resampler;
-        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 1);
-
-        public void Append(byte[] pcm16, int inputSampleRate)
-        {
-            lock (_sync)
-            {
-                if (_muted)
-                    return;
-                if ((long)pcm16.Length * sampleRate / (sizeof(short) * inputSampleRate) > _buffer.Length)
-                    throw new IOException("試聴音声が2秒の上限を超えたため、試聴を停止しました。");
-                if (_inputSampleRate != inputSampleRate)
-                {
-                    if (_count != 0)
-                        throw new IOException("試聴中に音声のサンプリングレートが変更されました。");
-                    _inputSampleRate = inputSampleRate;
-                    _resampler = inputSampleRate == sampleRate ? null : new StreamingResampler(inputSampleRate, sampleRate);
-                }
-                var samples = AudioFormatConverter.Pcm16ToFloat32(pcm16);
-                if (_resampler is not null)
-                    samples = _resampler.Resample(samples);
-                // 送話と同じく、実音のない無音待機は Read のゼロ補完へ任せる。フィルタ末尾は先に処理する。
-                if (_nonSilentSamples == 0 && samples.AsSpan().IndexOfAnyExcept(0f) < 0)
-                    return;
-                if (samples.Length > _buffer.Length - _count)
-                    throw new IOException("試聴音声が2秒の上限を超えたため、試聴を停止しました。");
-                foreach (var sample in samples)
-                {
-                    _buffer[(_start + _count++) % _buffer.Length] = sample;
-                    if (sample != 0f) _nonSilentSamples++;
-                }
-            }
-        }
-
-        public int Read(Span<byte> buffer)
-        {
-            lock (_sync)
-            {
-                buffer.Clear();
-                var samples = MemoryMarshal.Cast<byte, float>(buffer);
-                var available = Math.Min(samples.Length, _count);
-                for (var i = 0; i < available; i++)
-                {
-                    samples[i] = _buffer[(_start + i) % _buffer.Length];
-                    if (samples[i] != 0f) _nonSilentSamples--;
-                }
-                _start = (_start + available) % _buffer.Length;
-                _count -= available;
-                return buffer.Length;
-            }
-        }
-
-        public void Clear()
-        {
-            lock (_sync)
-            {
-                _start = 0;
-                _count = 0;
-                _nonSilentSamples = 0;
-                _inputSampleRate = 0;
-                _resampler = null;
-            }
-        }
-
-        public void Mute()
-        {
-            lock (_sync)
-            {
-                _muted = true;
-                _start = 0;
-                _count = 0;
-                _nonSilentSamples = 0;
-                _resampler = null;
             }
         }
     }

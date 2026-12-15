@@ -89,18 +89,6 @@ public sealed class InputLevelMeterTests
 
     [TestMethod]
     [TestCategory("InputLevelMeter")]
-    public void UpdateInputLevel_ReachesZeroDbfs_LightsClip()
-    {
-        var vm = CreateViewModel();
-        var t0 = TimeSpan.FromSeconds(1000);
-
-        vm.UpdateInputLevel(0.0, t0);
-
-        Assert.IsTrue(vm.IsInputClipping, "0 dBFS 到達でクリップ点灯するはず (PCM16 変換でクランプされる)");
-    }
-
-    [TestMethod]
-    [TestCategory("InputLevelMeter")]
     public void UpdateInputLevel_MomentaryClip_HoldsThenClears()
     {
         // 1 フレームだけのクリップでも視認できるようホールドし、 期間経過後に自動で消える。

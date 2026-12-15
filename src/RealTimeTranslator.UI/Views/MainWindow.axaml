@@ -106,9 +106,10 @@
                                 <ComboBox Grid.Column="0" ItemsSource="{Binding Processes}"
                                           SelectedItem="{Binding SelectedProcess}"
                                           PlaceholderText="プロセスを選択"
+                                          AutomationProperties.Name="対象アプリケーション"
                                           HorizontalAlignment="Stretch">
                                     <ComboBox.ItemTemplate>
-                                        <DataTemplate>
+                                        <DataTemplate x:DataType="vm:ProcessInfo">
                                             <TextBlock Text="{Binding DisplayName}"/>
                                         </DataTemplate>
                                     </ComboBox.ItemTemplate>
@@ -123,6 +124,7 @@
                         <HeaderedContentControl Header="出力言語 (翻訳先)">
                             <ComboBox ItemsSource="{Binding SettingsVM.OutputLanguageOptions}"
                                       SelectedItem="{Binding SettingsVM.SelectedOutputLanguage, Mode=TwoWay}"
+                                      AutomationProperties.Name="出力言語 (翻訳先)"
                                       HorizontalAlignment="Stretch">
                                 <ComboBox.ItemTemplate>
                                     <DataTemplate x:DataType="vm:OutputLanguageOption">
@@ -233,7 +235,7 @@
                                                Text="{Binding InputGainDb, StringFormat='{}{0:+0;-0;0} dB'}"
                                                FontSize="11" FontWeight="Bold"
                                                HorizontalAlignment="Center"
-                                               Foreground="{DynamicResource Brush.FG}"/>
+                                               Foreground="{DynamicResource Brush.FG1}"/>
                                     <TextBlock Grid.Column="2" Text="大きく" FontSize="10" Foreground="{DynamicResource Brush.FG2}" VerticalAlignment="Center"/>
                                 </Grid>
                                 <TextBlock Text="左へ動かすほど小さく、 右へ動かすほど大きくなります (中央＝0 dB / 等倍、 範囲 -24〜+24 dB)。 右端の「クリップ」ランプが点いたらゲインを下げてください (音が潰れて翻訳精度が落ちます)。"
@@ -286,6 +288,7 @@
                                         Command="{Binding DismissErrorBannerCommand}"
                                         VerticalAlignment="Top" Padding="6,2"
                                         FontSize="11" Background="Transparent"
+                                        AutomationProperties.Name="バナーを閉じる"
                                         ToolTip.Tip="バナーを閉じる"/>
                             </Grid>
                         </Border>
@@ -329,6 +332,7 @@
                                 <TextBox Text="{Binding ApiKey, Mode=TwoWay}"
                                          PasswordChar="*"
                                          PlaceholderText="sk-..."
+                                         AutomationProperties.Name="OpenAI の API キー"
                                          Margin="0,0,0,10"/>
                                 <Button Content="接続テスト"
                                         Command="{Binding TestApiConnectionCommand}"
@@ -351,6 +355,7 @@
                                 <TextBox Text="{Binding GeminiApiKey, Mode=TwoWay}"
                                          PasswordChar="*"
                                          PlaceholderText="AIza..."
+                                         AutomationProperties.Name="Gemini の API キー"
                                          Margin="0,0,0,10"/>
                                 <Button Content="接続テスト"
                                         Command="{Binding TestGeminiConnectionCommand}"
@@ -768,6 +773,7 @@
                             <StackPanel>
                                 <ComboBox ItemsSource="{Binding AutoPauseOptions}"
                                           SelectedItem="{Binding SelectedAutoPauseOption, Mode=TwoWay}"
+                                          AutomationProperties.Name="連続無音時間で自動停止"
                                           HorizontalAlignment="Stretch">
                                     <ComboBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:AutoPauseOption">
@@ -820,7 +826,8 @@
                         <HeaderedContentControl Header="字幕オーバーレイ">
                             <StackPanel>
                                 <ToggleSwitch IsChecked="{Binding ShowSubtitleOverlay, Mode=TwoWay}"
-                                              OnContent="表示する" OffContent="非表示"/>
+                                              OnContent="表示する" OffContent="非表示"
+                                              AutomationProperties.Name="字幕オーバーレイの表示"/>
                                 <TextBlock Text="画面に重ねる字幕オーバーレイの表示/非表示を切り替えます。 非表示にしても翻訳処理は続くので、 「翻訳ログ」タブで履歴を読めます。 字幕を画面に出したくない人・ ログだけ見たい人向けです。"
                                            FontSize="11" Foreground="{DynamicResource Brush.FG2}"
                                            TextWrapping="Wrap" Margin="0,6,0,0"/>
@@ -833,6 +840,7 @@
                                 <ComboBox Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2"
                                           ItemsSource="{Binding FontFamilies}"
                                           SelectedItem="{Binding SelectedFontFamily, Mode=TwoWay}"
+                                          AutomationProperties.Name="フォント"
                                           HorizontalAlignment="Stretch"
                                           Margin="0,0,0,8"/>
                                 <TextBlock Grid.Row="1" Grid.Column="0" Text="サイズ"
@@ -841,9 +849,10 @@
                                 <ComboBox Grid.Row="1" Grid.Column="1"
                                           ItemsSource="{Binding FontSizes}"
                                           SelectedItem="{Binding SelectedFontSize, Mode=TwoWay}"
+                                          AutomationProperties.Name="フォントサイズ"
                                           HorizontalAlignment="Stretch" Margin="0,0,0,6">
                                     <ComboBox.ItemTemplate>
-                                        <DataTemplate>
+                                        <DataTemplate x:DataType="x:Double">
                                             <TextBlock Text="{Binding StringFormat=\{0\}px}"/>
                                         </DataTemplate>
                                     </ComboBox.ItemTemplate>
@@ -855,6 +864,7 @@
                                 <ComboBox Grid.Row="2" Grid.Column="1"
                                           ItemsSource="{Binding FontWeightOptions}"
                                           SelectedItem="{Binding SelectedFontWeightOption, Mode=TwoWay}"
+                                          AutomationProperties.Name="フォントの太さ"
                                           HorizontalAlignment="Stretch" Margin="0,6,0,0">
                                     <ComboBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:FontWeightOption">
@@ -874,6 +884,7 @@
                                 <ComboBox Grid.Row="0" Grid.Column="1"
                                           ItemsSource="{Binding TextColorOptions}"
                                           SelectedItem="{Binding SelectedPartialTextColorOption, Mode=TwoWay}"
+                                          AutomationProperties.Name="仮字幕色"
                                           HorizontalAlignment="Stretch" Margin="0,0,0,6">
                                     <ComboBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:ColorOption">
@@ -888,6 +899,7 @@
                                 <ComboBox Grid.Row="1" Grid.Column="1"
                                           ItemsSource="{Binding TextColorOptions}"
                                           SelectedItem="{Binding SelectedFinalTextColorOption, Mode=TwoWay}"
+                                          AutomationProperties.Name="確定字幕色"
                                           HorizontalAlignment="Stretch" Margin="0,6,0,6">
                                     <ComboBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:ColorOption">
@@ -902,6 +914,7 @@
                                 <ComboBox Grid.Row="2" Grid.Column="1"
                                           ItemsSource="{Binding BackgroundColorBaseOptions}"
                                           SelectedItem="{Binding SelectedBackgroundColorBaseOption, Mode=TwoWay}"
+                                          AutomationProperties.Name="背景色"
                                           HorizontalAlignment="Stretch" Margin="0,6,0,6">
                                     <ComboBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:ColorOption">
@@ -916,6 +929,7 @@
                                 <ComboBox Grid.Row="3" Grid.Column="1"
                                           ItemsSource="{Binding OpacityOptions}"
                                           SelectedItem="{Binding SelectedBackgroundOpacityOption, Mode=TwoWay}"
+                                          AutomationProperties.Name="背景の濃さ"
                                           HorizontalAlignment="Stretch" Margin="0,6,0,0">
                                     <ComboBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:OpacityOption">
@@ -936,10 +950,11 @@
                                 <ComboBox Grid.Row="0" Grid.Column="1"
                                           ItemsSource="{Binding MaxLinesList}"
                                           SelectedItem="{Binding SelectedMaxLines, Mode=TwoWay}"
+                                          AutomationProperties.Name="最大行数"
                                           HorizontalAlignment="Stretch"
                                           Margin="0,0,0,2">
                                     <ComboBox.ItemTemplate>
-                                        <DataTemplate>
+                                        <DataTemplate x:DataType="x:Int32">
                                             <TextBlock Text="{Binding}"/>
                                         </DataTemplate>
                                     </ComboBox.ItemTemplate>
@@ -956,10 +971,11 @@
                                 <ComboBox Grid.Row="2" Grid.Column="1"
                                           ItemsSource="{Binding DisplayDurations}"
                                           SelectedItem="{Binding SelectedDisplayDuration, Mode=TwoWay}"
+                                          AutomationProperties.Name="確定字幕の表示時間"
                                           HorizontalAlignment="Stretch"
                                           Margin="0,0,0,2">
                                     <ComboBox.ItemTemplate>
-                                        <DataTemplate>
+                                        <DataTemplate x:DataType="x:Double">
                                             <TextBlock Text="{Binding StringFormat=\{0\} 秒}"/>
                                         </DataTemplate>
                                     </ComboBox.ItemTemplate>
@@ -997,6 +1013,7 @@
                             <StackPanel>
                                 <ComboBox ItemsSource="{Binding TranslationLogRetentionOptions}"
                                           SelectedItem="{Binding SelectedTranslationLogRetention, Mode=TwoWay}"
+                                          AutomationProperties.Name="翻訳ログの保持期間"
                                           HorizontalAlignment="Stretch">
                                     <ComboBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:TranslationLogRetentionOption">

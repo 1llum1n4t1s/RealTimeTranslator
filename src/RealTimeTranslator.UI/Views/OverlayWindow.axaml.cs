@@ -164,7 +164,7 @@ public partial class OverlayWindow : Window
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, (IntPtr)(extendedStyle | WS_EX_TRANSPARENT | WS_EX_LAYERED));
     }
 
-    public void DisableClickThrough()
+    private void DisableClickThrough()
     {
         var handle = TryGetPlatformHandle();
         if (handle?.Handle == null || handle.Handle == IntPtr.Zero)
@@ -172,10 +172,5 @@ public partial class OverlayWindow : Window
         var hwnd = handle.Handle;
         var extendedStyle = (int)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, (IntPtr)(extendedStyle & ~WS_EX_TRANSPARENT));
-    }
-
-    public void EnableClickThrough()
-    {
-        SetClickThrough();
     }
 }

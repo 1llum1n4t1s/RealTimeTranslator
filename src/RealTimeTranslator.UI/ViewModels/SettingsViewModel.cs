@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -381,15 +382,7 @@ public partial class SettingsViewModel : ObservableObject
     public string ApiKey
     {
         get => _settings.OpenAIRealtime.ApiKey;
-        set
-        {
-            if (_settings.OpenAIRealtime.ApiKey != value)
-            {
-                _settings.OpenAIRealtime.ApiKey = value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
-        }
+        set => SetSetting(_settings.OpenAIRealtime.ApiKey, value, v => _settings.OpenAIRealtime.ApiKey = v);
     }
 
     /// <summary>字幕翻訳のプロバイダー。次の開始から有効になる (実行中は変更しても差し替わらない)。</summary>
@@ -432,30 +425,14 @@ public partial class SettingsViewModel : ObservableObject
     public string GeminiApiKey
     {
         get => _settings.Gemini.ApiKey;
-        set
-        {
-            if (_settings.Gemini.ApiKey != value)
-            {
-                _settings.Gemini.ApiKey = value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
-        }
+        set => SetSetting(_settings.Gemini.ApiKey, value, v => _settings.Gemini.ApiKey = v);
     }
 
     /// <summary>入力がすでに翻訳先言語のときも、その音声を翻訳先言語として出力する (Gemini の echoTargetLanguage)。</summary>
     public bool GeminiEchoTargetLanguage
     {
         get => _settings.Gemini.EchoTargetLanguage;
-        set
-        {
-            if (_settings.Gemini.EchoTargetLanguage != value)
-            {
-                _settings.Gemini.EchoTargetLanguage = value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
-        }
+        set => SetSetting(_settings.Gemini.EchoTargetLanguage, value, v => _settings.Gemini.EchoTargetLanguage = v);
     }
 
     public OutputLanguageOption? SelectedOutputLanguage
@@ -464,12 +441,8 @@ public partial class SettingsViewModel : ObservableObject
                ?? OutputLanguageOptions[0];
         set
         {
-            if (value != null && _settings.OpenAIRealtime.OutputLanguage != value.Code)
-            {
-                _settings.OpenAIRealtime.OutputLanguage = value.Code;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
+            if (value != null)
+                SetSetting(_settings.OpenAIRealtime.OutputLanguage, value.Code, v => _settings.OpenAIRealtime.OutputLanguage = v);
         }
     }
 
@@ -483,16 +456,11 @@ public partial class SettingsViewModel : ObservableObject
     public bool ShowSubtitleOverlay
     {
         get => _settings.Overlay.ShowSubtitleOverlay;
-        set
+        set => SetSetting(_settings.Overlay.ShowSubtitleOverlay, value, v =>
         {
-            if (_settings.Overlay.ShowSubtitleOverlay != value)
-            {
-                _settings.Overlay.ShowSubtitleOverlay = value;
-                _overlayViewModel.IsOverlayVisible = value; // 即時反映 (debounce を待たずに窓を切替える)
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
-        }
+            _settings.Overlay.ShowSubtitleOverlay = v;
+            _overlayViewModel.IsOverlayVisible = v; // 即時反映 (debounce を待たずに窓を切替える)
+        });
     }
 
     public string? SelectedFontFamily
@@ -500,55 +468,27 @@ public partial class SettingsViewModel : ObservableObject
         get => _settings.Overlay.FontFamily;
         set
         {
-            if (value != null && _settings.Overlay.FontFamily != value)
-            {
-                _settings.Overlay.FontFamily = value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
+            if (value != null)
+                SetSetting(_settings.Overlay.FontFamily, value, v => _settings.Overlay.FontFamily = v);
         }
     }
 
     public double SelectedFontSize
     {
         get => _settings.Overlay.FontSize;
-        set
-        {
-            if (Math.Abs(_settings.Overlay.FontSize - value) > 0.01)
-            {
-                _settings.Overlay.FontSize = value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
-        }
+        set => SetSetting(_settings.Overlay.FontSize, value, v => _settings.Overlay.FontSize = v, SameWithin001);
     }
 
     public int SelectedMaxLines
     {
         get => _settings.Overlay.MaxLines;
-        set
-        {
-            if (_settings.Overlay.MaxLines != value)
-            {
-                _settings.Overlay.MaxLines = value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
-        }
+        set => SetSetting(_settings.Overlay.MaxLines, value, v => _settings.Overlay.MaxLines = v);
     }
 
     public double SelectedDisplayDuration
     {
         get => _settings.Overlay.DisplayDuration;
-        set
-        {
-            if (Math.Abs(_settings.Overlay.DisplayDuration - value) > 0.01)
-            {
-                _settings.Overlay.DisplayDuration = value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
-        }
+        set => SetSetting(_settings.Overlay.DisplayDuration, value, v => _settings.Overlay.DisplayDuration = v, SameWithin001);
     }
 
     public ColorOption? SelectedPartialTextColorOption
@@ -557,12 +497,8 @@ public partial class SettingsViewModel : ObservableObject
                ?? TextColorOptions[0];
         set
         {
-            if (value != null && _settings.Overlay.PartialTextColor != value.Value)
-            {
-                _settings.Overlay.PartialTextColor = value.Value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
+            if (value != null)
+                SetSetting(_settings.Overlay.PartialTextColor, value.Value, v => _settings.Overlay.PartialTextColor = v);
         }
     }
 
@@ -572,12 +508,8 @@ public partial class SettingsViewModel : ObservableObject
                ?? TextColorOptions[0];
         set
         {
-            if (value != null && _settings.Overlay.FinalTextColor != value.Value)
-            {
-                _settings.Overlay.FinalTextColor = value.Value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
+            if (value != null)
+                SetSetting(_settings.Overlay.FinalTextColor, value.Value, v => _settings.Overlay.FinalTextColor = v);
         }
     }
 
@@ -589,12 +521,13 @@ public partial class SettingsViewModel : ObservableObject
                ?? BackgroundColorBaseOptions[0];
         set
         {
-            if (value != null && !string.Equals(_settings.Overlay.BackgroundColorBase, value.Value, StringComparison.OrdinalIgnoreCase))
+            if (value != null)
             {
-                _settings.Overlay.BackgroundColorBase = value.Value;
-                _settings.Overlay.BackgroundColor = ComposeArgbHex(value.Value, _settings.Overlay.BackgroundOpacityPercent);
-                OnPropertyChanged();
-                ScheduleAutoSave();
+                SetSetting(_settings.Overlay.BackgroundColorBase, value.Value, v =>
+                {
+                    _settings.Overlay.BackgroundColorBase = v;
+                    _settings.Overlay.BackgroundColor = ComposeArgbHex(v, _settings.Overlay.BackgroundOpacityPercent);
+                }, SameIgnoreCase);
             }
         }
     }
@@ -605,12 +538,13 @@ public partial class SettingsViewModel : ObservableObject
                ?? OpacityOptions[3]; // default = 濃い (75%)
         set
         {
-            if (value != null && _settings.Overlay.BackgroundOpacityPercent != value.Percent)
+            if (value != null)
             {
-                _settings.Overlay.BackgroundOpacityPercent = value.Percent;
-                _settings.Overlay.BackgroundColor = ComposeArgbHex(_settings.Overlay.BackgroundColorBase, value.Percent);
-                OnPropertyChanged();
-                ScheduleAutoSave();
+                SetSetting(_settings.Overlay.BackgroundOpacityPercent, value.Percent, v =>
+                {
+                    _settings.Overlay.BackgroundOpacityPercent = v;
+                    _settings.Overlay.BackgroundColor = ComposeArgbHex(_settings.Overlay.BackgroundColorBase, v);
+                });
             }
         }
     }
@@ -621,12 +555,8 @@ public partial class SettingsViewModel : ObservableObject
                ?? FontWeightOptions[0];
         set
         {
-            if (value != null && !string.Equals(_settings.Overlay.FontWeight, value.Key, StringComparison.OrdinalIgnoreCase))
-            {
-                _settings.Overlay.FontWeight = value.Key;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
+            if (value != null)
+                SetSetting(_settings.Overlay.FontWeight, value.Key, v => _settings.Overlay.FontWeight = v, SameIgnoreCase);
         }
     }
 
@@ -638,15 +568,7 @@ public partial class SettingsViewModel : ObservableObject
     public bool EnableVad
     {
         get => _settings.AudioCapture.EnableVad;
-        set
-        {
-            if (_settings.AudioCapture.EnableVad != value)
-            {
-                _settings.AudioCapture.EnableVad = value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
-        }
+        set => SetSetting(_settings.AudioCapture.EnableVad, value, v => _settings.AudioCapture.EnableVad = v);
     }
 
     public VadThresholdOption? SelectedVadThreshold
@@ -654,11 +576,8 @@ public partial class SettingsViewModel : ObservableObject
         get => VadThresholdOptions.First(option => option.Value == _settings.AudioCapture.VadThreshold);
         set
         {
-            if (value is null || value.Value == _settings.AudioCapture.VadThreshold)
-                return;
-            _settings.AudioCapture.VadThreshold = value.Value;
-            OnPropertyChanged();
-            ScheduleAutoSave();
+            if (value is null) return;
+            SetSetting(_settings.AudioCapture.VadThreshold, value.Value, v => _settings.AudioCapture.VadThreshold = v, (a, b) => a == b);
         }
     }
 
@@ -667,11 +586,8 @@ public partial class SettingsViewModel : ObservableObject
         get => VadPreRollOptions.First(option => option.Milliseconds == _settings.AudioCapture.VadPreRollMs);
         set
         {
-            if (value is null || value.Milliseconds == _settings.AudioCapture.VadPreRollMs)
-                return;
-            _settings.AudioCapture.VadPreRollMs = value.Milliseconds;
-            OnPropertyChanged();
-            ScheduleAutoSave();
+            if (value is null) return;
+            SetSetting(_settings.AudioCapture.VadPreRollMs, value.Milliseconds, v => _settings.AudioCapture.VadPreRollMs = v);
         }
     }
 
@@ -680,11 +596,8 @@ public partial class SettingsViewModel : ObservableObject
         get => VadHangoverOptions.First(option => option.Milliseconds == _settings.AudioCapture.VadHangoverMs);
         set
         {
-            if (value is null || value.Milliseconds == _settings.AudioCapture.VadHangoverMs)
-                return;
-            _settings.AudioCapture.VadHangoverMs = value.Milliseconds;
-            OnPropertyChanged();
-            ScheduleAutoSave();
+            if (value is null) return;
+            SetSetting(_settings.AudioCapture.VadHangoverMs, value.Milliseconds, v => _settings.AudioCapture.VadHangoverMs = v);
         }
     }
 
@@ -697,15 +610,7 @@ public partial class SettingsViewModel : ObservableObject
     public bool DebugRecordSentAudio
     {
         get => _settings.AudioCapture.DebugRecordSentAudio;
-        set
-        {
-            if (_settings.AudioCapture.DebugRecordSentAudio != value)
-            {
-                _settings.AudioCapture.DebugRecordSentAudio = value;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
-        }
+        set => SetSetting(_settings.AudioCapture.DebugRecordSentAudio, value, v => _settings.AudioCapture.DebugRecordSentAudio = v);
     }
 
     /// <summary>%APPDATA%/RealTimeTranslator/debug/ をエクスプローラーで開く。 録音した WAV の確認用。</summary>
@@ -735,12 +640,8 @@ public partial class SettingsViewModel : ObservableObject
                ?? AutoPauseOptions[0];
         set
         {
-            if (value != null && _settings.AudioCapture.AutoPauseOnSilenceSec != value.Seconds)
-            {
-                _settings.AudioCapture.AutoPauseOnSilenceSec = value.Seconds;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
+            if (value != null)
+                SetSetting(_settings.AudioCapture.AutoPauseOnSilenceSec, value.Seconds, v => _settings.AudioCapture.AutoPauseOnSilenceSec = v);
         }
     }
 
@@ -766,17 +667,11 @@ public partial class SettingsViewModel : ObservableObject
     // ⚠️ AntiClipLimiter は v1.0.40 で削除済みで、 クリップを防ぐ自動保護はもう無い
     //    (OBS 方式 = ユーザーがメーターを見て手動で管理する設計)。 この表示がその唯一の手掛かり。
 
-    /// <summary>
-    /// クリップ判定のしきい値 (dBFS)。 PCM16 変換のクランプは振幅 1.0 (= 0 dBFS) で発生するため、
-    /// float の丸め誤差で 0.0 ちょうどを取り逃がさないよう僅かに手前で判定する。
-    /// </summary>
-    internal const double ClipThresholdDb = -0.1;
+    /// <summary>クリップ判定のしきい値 (dBFS)。 実体は <see cref="LevelMeterMath.ClipThresholdDb"/>。</summary>
+    internal const double ClipThresholdDb = LevelMeterMath.ClipThresholdDb;
 
-    /// <summary>
-    /// クリップ点灯の保持時間。 レベル更新は約 50ms 間隔なので、 保持しないと瞬間的なクリップが
-    /// 1 フレームだけ点灯して人間には視認できない。 OBS 等のメーターと同じくホールドさせる。
-    /// </summary>
-    internal static readonly TimeSpan ClipHoldDuration = TimeSpan.FromSeconds(1.5);
+    /// <summary>クリップ点灯の保持時間。 実体は <see cref="LevelMeterMath.ClipHoldDuration"/>。</summary>
+    internal static readonly TimeSpan ClipHoldDuration = LevelMeterMath.ClipHoldDuration;
 
     private readonly long _inputLevelClockOrigin = Stopwatch.GetTimestamp();
     private TimeSpan _clipHoldUntil = TimeSpan.MinValue;
@@ -794,11 +689,8 @@ public partial class SettingsViewModel : ObservableObject
     /// </summary>
     internal void UpdateInputLevel(double peakDb, TimeSpan elapsed)
     {
-        const double floorDb = -60.0;
-        double norm = (peakDb - floorDb) / (0.0 - floorDb);
-        if (norm < 0) norm = 0; else if (norm > 1) norm = 1;
-        InputLevelNorm = norm;
-        InputLevelText = peakDb <= floorDb ? "-∞ dB" : $"{peakDb:0.0} dB";
+        InputLevelNorm = LevelMeterMath.ToNorm(peakDb);
+        InputLevelText = peakDb <= LevelMeterMath.FloorDb ? "-∞ dB" : $"{peakDb:0.0} dB";
 
         // クリップ到達で点灯期限を更新し、 期限内かどうかで点灯状態を決める。
         // 専用タイマーを持たないのは、 このメソッド自体が約 50ms 間隔で呼ばれ続けるため
@@ -898,6 +790,29 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 前回選択したプロセスの保存値 (プロセス名と PID) を返す。 autosave と同じ保存元から読む。
+    /// </summary>
+    public (string Name, int Id) GetSavedSelectedProcess() =>
+        (_settings.LastSelectedProcessName ?? string.Empty, _settings.LastSelectedProcessId);
+
+    /// <summary>
+    /// 選択したプロセスを記録し、 値が変わったときだけ debounce (ScheduleAutoSave) で settings.json へ保存する。
+    /// MainViewModel._settings は hot reload で差し替わるため、 そちらへ書くと autosave が別インスタンスの
+    /// 古い値で上書きして選択が巻き戻る。 ウィンドウサイズと同じく保存元をここへ一本化する。
+    /// </summary>
+    public void SaveLastSelectedProcess(string name, int id)
+    {
+        if (string.Equals(_settings.LastSelectedProcessName, name, StringComparison.Ordinal)
+            && _settings.LastSelectedProcessId == id)
+        {
+            return;
+        }
+        _settings.LastSelectedProcessName = name;
+        _settings.LastSelectedProcessId = id;
+        ScheduleAutoSave();
+    }
+
+    /// <summary>
     /// 翻訳ログの保持期間 ComboBox。 0 = 無制限、 7/30/90/180/365 日。
     /// 設定変更は次回起動時の <see cref="ITranslationLogger.PerformRetentionCleanupAsync"/> で反映される。
     /// </summary>
@@ -907,16 +822,37 @@ public partial class SettingsViewModel : ObservableObject
                ?? TranslationLogRetentionOptions[0];
         set
         {
-            if (value != null && _settings.TranslationLog.RetentionDays != value.Days)
-            {
-                _settings.TranslationLog.RetentionDays = value.Days;
-                OnPropertyChanged();
-                ScheduleAutoSave();
-            }
+            if (value != null)
+                SetSetting(_settings.TranslationLog.RetentionDays, value.Days, v => _settings.TranslationLog.RetentionDays = v);
         }
     }
 
     // ───── 自動保存 ─────
+
+    /// <summary>許容差 0.01 以内 (厳密に <c>&gt; 0.01</c> で違いとみなす。NaN は違い扱いにならない現行の挙動を保つ)。</summary>
+    private static readonly Func<double, double, bool> SameWithin001 = (a, b) => !(Math.Abs(a - b) > 0.01);
+
+    /// <summary>大文字小文字を区別しない文字列比較 (背景色の RGB と FontWeight だけで使う)。</summary>
+    private static readonly Func<string, string, bool> SameIgnoreCase = (a, b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 手書き setter の共通処理。値が同じなら何もしない (ComboBox が値を返したときの保存ループ防止)。
+    /// 違えば「代入 (apply) → 通知 → 保存予約」の順で行う。通知名は呼び出し元プロパティ名。
+    /// </summary>
+    /// <param name="current">現在の保存値。</param>
+    /// <param name="value">新しい値。</param>
+    /// <param name="apply">_settings へ代入する処理 (背景色の合成や overlay 反映もここへ含める)。</param>
+    /// <param name="same">同値判定。省略時は <see cref="EqualityComparer{T}.Default"/> (文字列は ordinal)。</param>
+    private bool SetSetting<T>(T current, T value, Action<T> apply, Func<T, T, bool>? same = null, [CallerMemberName] string? propertyName = null)
+    {
+        if (same is null ? EqualityComparer<T>.Default.Equals(current, value) : same(current, value))
+            return false;
+
+        apply(value);
+        OnPropertyChanged(propertyName);
+        ScheduleAutoSave();
+        return true;
+    }
 
     private void ScheduleAutoSave()
     {
@@ -987,7 +923,8 @@ public partial class SettingsViewModel : ObservableObject
             // UIスレッドで通知（OverlayViewModel.ReloadSettings や MainViewModel.OnSettingsSaved が UI バインドプロパティを操作するため）
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
-                _overlayViewModel.ReloadSettings();
+                // 自分が保存した最新の Overlay 設定を渡す (引数なしだと直近の hot reload で受け取った古い値を再適用してしまう)。
+                _overlayViewModel.ReloadSettings(_settings.Overlay);
                 SettingsSaved?.Invoke(this, new SettingsSavedEventArgs(_settings));
             });
         }

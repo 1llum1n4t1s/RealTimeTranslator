@@ -36,7 +36,7 @@ public static class CostEstimator
     private const decimal GeminiLiveInputRatePerMillion = 3.5m;    // 入力音声 USD / 1M tokens
     private const decimal GeminiLiveOutputRatePerMillion = 21m;    // 出力音声 USD / 1M tokens
     /// <summary>Gemini の音声トークン換算 (1 秒 = 25 tokens)。</summary>
-    private const double GeminiAudioTokensPerSecond = 25.0;
+    internal const double GeminiAudioTokensPerSecond = 25.0;
 
     /// <summary>
     /// Gemini Live の入力・出力音声秒数から音声トークン数を概算する (有料枠での目安)。
@@ -66,8 +66,7 @@ public static class CostEstimator
     /// </summary>
     public static long EstimateTokensFromAudioSeconds(double seconds)
     {
-        if (seconds <= 0 || double.IsNaN(seconds) || double.IsInfinity(seconds)) return 0;
-        return (long)(seconds * InputAudioTokensPerSecond);
+        return (long)(SanitizeSeconds(seconds) * InputAudioTokensPerSecond);
     }
 
     /// <summary>

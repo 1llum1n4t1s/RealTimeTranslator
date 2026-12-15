@@ -6,12 +6,13 @@ using RealTimeTranslator.Core.Services;
 namespace RealTimeTranslator.Tests;
 
 /// <summary>
-/// TranslationPipelineService の VAD ゲート状態機 (Silence/InSpeech/Hangover) を ProcessVadFrame /
-/// ProcessAudioWithVadGate の直接呼び出しで検証する。 audio loop の非同期 Channel を介さず、
+/// TranslationPipelineService の VAD ゲート状態機 (Silence/InSpeech/Hangover) を ProcessVadFrame の
+/// 直接呼び出しで検証する。 audio loop の非同期 Channel を介さず、
 /// 状態機ロジックそのものをユニットテストする (internal メソッドを InternalsVisibleTo 経由で呼ぶ)。
+/// (フレーム切り出しを含む ProcessAudioWithVadGate 経路は、 このファイルでは扱わない。)
 ///
-/// 観測手段は「RecordingTranscriber.SendAudio 呼び出し回数」。 状態機が PreRoll を吐き出した /
-/// Hangover フレームを送信した / Silence で送信を抑制した、 を間接的に検証する。
+/// 観測手段は「TestRealtimeTranscriber.SentChunkLengths (SendAudio へ渡したバイト長の記録)」。
+/// 状態機が PreRoll を吐き出した / Hangover フレームを送信した / Silence で送信を抑制した、 を間接的に検証する。
 /// </summary>
 [TestClass]
 public sealed class VadGateTests
@@ -25,53 +26,25 @@ public sealed class VadGateTests
         public int SampleRate => 16000;
         public float NextProb { get; set; }
         public int InferenceCount { get; private set; }
-        public int ResetCount { get; private set; }
         public float DetectSpeechProb(ReadOnlySpan<float> frame16kHz)
         {
             InferenceCount++;
             return NextProb;
         }
-        public void Reset() { ResetCount++; }
+        public void Reset() { }
         public void Dispose() { }
     }
 
-    /// <summary>SendAudio 呼び出し回数を記録するだけの最小 transcriber。</summary>
-    private sealed class RecordingTranscriber : IRealtimeTranscriber
-    {
-        public ConnectionState State => ConnectionState.Connected;
-        public long TotalAudioInputSamples24kHz { get; private set; }
-        public long ServerReportedAudioInputTokens => 0;
-        public int InputSampleRate => 24000;
-        public long DroppedAudioChunkCount => 0;
-        public List<int> SentAudioByteLengths { get; } = new();
-#pragma warning disable CS0067 // テストでは未使用
-        public event Action<string>? TranscriptDeltaReceived;
-        public event Action<string>? TranscriptCompleted;
-        public event Action<Exception>? ErrorReceived;
-        public event Action<ConnectionState>? StateChanged;
-#pragma warning restore CS0067
-        public Task ConnectAsync(OpenAIRealtimeSettings settings, CancellationToken ct = default) => Task.CompletedTask;
-        public void SendAudio(byte[] pcm16Audio)
-        {
-            SentAudioByteLengths.Add(pcm16Audio.Length);
-            TotalAudioInputSamples24kHz += pcm16Audio.Length / 2;
-        }
-        public Task DisconnectAsync() => Task.CompletedTask;
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        public void Dispose() { }
-        // v1.0.26: partial 蓄積テスト用に delta を直接発火するヘルパー (TranslationPipelineService.OnTranscriptDelta を起動)。
-        public void RaiseDelta(string delta) => TranscriptDeltaReceived?.Invoke(delta);
-    }
+    // TestAudioCaptureService / TestSettingsService / StubOptionsMonitor / TestRealtimeTranscriber は TestDoubles.cs に共通化。
+    // ProcessVadFrame は client.State を参照しないため、 接続前の TestRealtimeTranscriber をそのまま使える。
 
-    // TestAudioCaptureService / TestSettingsService / StubOptionsMonitor は TestDoubles.cs に共通化。
-
-    private static (TranslationPipelineService pipeline, ControllableVadDetector vad, RecordingTranscriber transcriber, AudioCaptureSettings vadSettings) Create(
+    private static (TranslationPipelineService pipeline, ControllableVadDetector vad, TestRealtimeTranscriber transcriber, AudioCaptureSettings vadSettings) Create(
         int preRollMs = 384,  // 384/32 = 12 frames
         int hangoverMs = 192, // 192/32 = 6 frames
         int silencePaddingMs = 5000) // v1.0.27: VAD Silence 中の「無音 PCM 継続送信」最大時間 (テストでは短くする)
     {
         var vad = new ControllableVadDetector();
-        var transcriber = new RecordingTranscriber();
+        var transcriber = new TestRealtimeTranscriber();
         var audio = new TestAudioCaptureService();
         var settings = new AppSettings
         {
@@ -115,7 +88,7 @@ public sealed class VadGateTests
         {
             pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
         }
-        Assert.AreEqual(0, transcriber.SentAudioByteLengths.Count, "Silence 中は OpenAI に送信されない");
+        Assert.AreEqual(0, transcriber.SentChunkLengths.Count, "Silence 中は OpenAI に送信されない");
         Assert.AreEqual(5, vad.InferenceCount, "全フレームで VAD 推論は走る");
     }
 
@@ -130,13 +103,13 @@ public sealed class VadGateTests
         {
             pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
         }
-        Assert.AreEqual(0, transcriber.SentAudioByteLengths.Count);
+        Assert.AreEqual(0, transcriber.SentChunkLengths.Count);
 
         // Speech 検出 → PreRoll 3 件 + 当該 1 件を一つのバッチで送信する
         vad.NextProb = 0.9f;
         pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
-        Assert.AreEqual(1, transcriber.SentAudioByteLengths.Count, "Speech 開始時は provider queue を溢れさせない一括送信");
-        Assert.AreEqual(4 * 768 * sizeof(short), transcriber.SentAudioByteLengths[0], "PreRoll と現在フレームの全サンプルを保持する");
+        Assert.AreEqual(1, transcriber.SentChunkLengths.Count, "Speech 開始時は provider queue を溢れさせない一括送信");
+        Assert.AreEqual(4 * 768 * sizeof(short), transcriber.SentChunkLengths.ToArray()[0], "PreRoll と現在フレームの全サンプルを保持する");
     }
 
     [TestMethod]
@@ -149,7 +122,7 @@ public sealed class VadGateTests
         {
             pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
         }
-        Assert.AreEqual(10, transcriber.SentAudioByteLengths.Count, "Speech 中は全フレーム送信される");
+        Assert.AreEqual(10, transcriber.SentChunkLengths.Count, "Speech 中は全フレーム送信される");
     }
 
     [TestMethod]
@@ -161,7 +134,7 @@ public sealed class VadGateTests
         // InSpeech に入る
         vad.NextProb = 0.9f;
         pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
-        Assert.AreEqual(1, transcriber.SentAudioByteLengths.Count);
+        Assert.AreEqual(1, transcriber.SentChunkLengths.Count);
 
         // 連続無音 10 フレーム流す (v1.0.27 仕様):
         //   iter 1: InSpeech, !isSpeech → 送信 (count=2), Hangover 突入, 残=6
@@ -172,7 +145,7 @@ public sealed class VadGateTests
         {
             pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
         }
-        Assert.AreEqual(11, transcriber.SentAudioByteLengths.Count,
+        Assert.AreEqual(11, transcriber.SentChunkLengths.Count,
             "InSpeech(1) + Hangover 境界送信(1) + Hangover 残 6 + Silence 中の無音 PCM 3 = 計 11 件 (v1.0.27)");
     }
 
@@ -193,7 +166,7 @@ public sealed class VadGateTests
         // さらに speech 続行
         pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
 
-        Assert.AreEqual(4, transcriber.SentAudioByteLengths.Count, "Hangover 中の speech 再開で送信が途切れない");
+        Assert.AreEqual(4, transcriber.SentChunkLengths.Count, "Hangover 中の speech 再開で送信が途切れない");
     }
 
     [TestMethod]
@@ -208,13 +181,13 @@ public sealed class VadGateTests
         {
             pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
         }
-        Assert.AreEqual(0, transcriber.SentAudioByteLengths.Count, "Silence で送信なし");
+        Assert.AreEqual(0, transcriber.SentChunkLengths.Count, "Silence で送信なし");
 
         // 突然 speech → キャップされた PreRoll 3 件 + 当該 1 件を一括送信
         vad.NextProb = 0.9f;
         pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
-        Assert.AreEqual(1, transcriber.SentAudioByteLengths.Count, "PreRoll は一つのバッチで送信される");
-        Assert.AreEqual(4 * 768 * sizeof(short), transcriber.SentAudioByteLengths[0], "PreRoll は 3 件にキャップされ、古いものは押し出される");
+        Assert.AreEqual(1, transcriber.SentChunkLengths.Count, "PreRoll は一つのバッチで送信される");
+        Assert.AreEqual(4 * 768 * sizeof(short), transcriber.SentChunkLengths.ToArray()[0], "PreRoll は 3 件にキャップされ、古いものは押し出される");
     }
 
     [TestMethod]
@@ -225,7 +198,7 @@ public sealed class VadGateTests
         // ちょうど threshold = 0.5 → speech 扱い (`prob >= threshold`)
         vad.NextProb = 0.5f;
         pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
-        Assert.AreEqual(1, transcriber.SentAudioByteLengths.Count, "prob == threshold は speech 扱い");
+        Assert.AreEqual(1, transcriber.SentChunkLengths.Count, "prob == threshold は speech 扱い");
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -261,7 +234,7 @@ public sealed class VadGateTests
         pipeline.ProcessVadFrame(Frame(), Frame24k(), settings); // InSpeech → Hangover (送信)
         pipeline.ProcessVadFrame(Frame(), Frame24k(), settings); // Hangover → Silence (送信)
 
-        int sentBeforePadding = transcriber.SentAudioByteLengths.Count;
+        int sentBeforePadding = transcriber.SentChunkLengths.Count;
 
         // Silence 状態でさらにフレーム投入 → 無音 PCM が継続送信される
         for (int i = 0; i < 10; i++)
@@ -269,13 +242,13 @@ public sealed class VadGateTests
             pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
         }
 
-        int sentAfterPadding = transcriber.SentAudioByteLengths.Count;
+        int sentAfterPadding = transcriber.SentChunkLengths.Count;
         Assert.AreEqual(sentBeforePadding + 10, sentAfterPadding,
             "VAD Silence 中も SilencePaddingMs 以内なら無音 PCM が送信されるはず (10 フレーム分加算)");
 
         // 最後に送られたフレームが「無音」(ゼロ埋め PCM16) であることを確認
         // 24kHz/768 sample frame = 1536 bytes PCM16
-        Assert.AreEqual(1536, transcriber.SentAudioByteLengths[^1], "無音フレームのサイズは 1536 bytes (24k/768/PCM16)");
+        Assert.AreEqual(1536, transcriber.SentChunkLengths.ToArray()[^1], "無音フレームのサイズは 1536 bytes (24k/768/PCM16)");
     }
 
     /// <summary>
@@ -298,7 +271,7 @@ public sealed class VadGateTests
         // SilencePaddingMs (200ms) 超えるまで待機
         await Task.Delay(300);
 
-        int sentBeforeExpiry = transcriber.SentAudioByteLengths.Count;
+        int sentBeforeExpiry = transcriber.SentChunkLengths.Count;
 
         // 期限後、 フレーム投入しても送信されないはず (PreRoll 行き)
         for (int i = 0; i < 5; i++)
@@ -306,7 +279,7 @@ public sealed class VadGateTests
             pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
         }
 
-        Assert.AreEqual(sentBeforeExpiry, transcriber.SentAudioByteLengths.Count,
+        Assert.AreEqual(sentBeforeExpiry, transcriber.SentChunkLengths.Count,
             "SilencePaddingMs 超過後は無音 PCM 送信が停止するはず (PreRoll に積むだけ)");
     }
 
@@ -331,7 +304,7 @@ public sealed class VadGateTests
         {
             pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
         }
-        int sentAfterFirstExpiry = transcriber.SentAudioByteLengths.Count;
+        int sentAfterFirstExpiry = transcriber.SentChunkLengths.Count;
 
         // 2 回目: 発話再開 (Silence → InSpeech) → 再 Silence → SilencePadding カウントがリセットされ、 再度送信される
         vad.NextProb = 0.9f;
@@ -346,7 +319,7 @@ public sealed class VadGateTests
             pipeline.ProcessVadFrame(Frame(), Frame24k(), settings);
         }
 
-        Assert.IsTrue(transcriber.SentAudioByteLengths.Count > sentAfterFirstExpiry + 3,
+        Assert.IsTrue(transcriber.SentChunkLengths.Count > sentAfterFirstExpiry + 3,
             "再 silence で SilencePadding カウントがリセットされ、 無音 PCM 送信が再開するはず");
     }
 }

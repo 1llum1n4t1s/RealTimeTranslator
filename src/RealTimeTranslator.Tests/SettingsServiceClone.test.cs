@@ -8,10 +8,11 @@ namespace RealTimeTranslator.Tests;
 /// <see cref="SettingsService.CloneWithEncryptedSecrets"/> のコピー漏れ回帰テスト。
 ///
 /// <para>
-/// 背景: このメソッドは各 *Settings を新インスタンスへ手書きコピーするため、 プロパティを追加したときに
-/// ここへの追記を忘れると「settings.json に default が書き戻される」= ユーザーが手編集した値が
-/// UI の autosave のたびに静かに消えるバグになる。 rere C2-001 (SilencePaddingMs / MaxPartialChars) に続き、
-/// v1.0.49 で追加した DeltaIdleFinalizeMs でも同じ漏れが起きていた (Grok audit 指摘)。
+/// 背景: 過去にこのメソッドが各 *Settings を手書きコピーしていた頃、 プロパティの追加時にコピーを忘れると
+/// 「settings.json に default が書き戻される」= ユーザーが手編集した値が UI の autosave のたびに静かに消える
+/// バグになった (rere C2-001 の SilencePaddingMs / MaxPartialChars、 v1.0.49 の DeltaIdleFinalizeMs)。
+/// 現在は AppSettings.ShallowClone (MemberwiseClone) ベースだが、 OpenAI / Gemini の設定は個別の Clone を通るため、
+/// 同じ回帰をここで固定する。
 /// </para>
 /// </summary>
 [TestClass]
@@ -107,20 +108,5 @@ public sealed class SettingsServiceCloneTests
 
         Assert.AreEqual("gemini-plain-key", clone.Gemini.ApiKey);
         Assert.AreEqual("openai-plain-key", clone.OpenAIRealtime.ApiKey);
-    }
-
-    /// <summary>GeminiLiveSettings.Clone は独立コピーで、片方の変更が他方へ影響しない。</summary>
-    [TestMethod]
-    public void GeminiLiveSettingsClone_ReturnsIndependentCopy()
-    {
-        var original = new GeminiLiveSettings { ApiKey = "k", EchoTargetLanguage = false };
-
-        var copy = original.Clone();
-        copy.ApiKey = "changed";
-        copy.EchoTargetLanguage = true;
-
-        Assert.AreNotSame(original, copy);
-        Assert.AreEqual("k", original.ApiKey);
-        Assert.IsFalse(original.EchoTargetLanguage);
     }
 }

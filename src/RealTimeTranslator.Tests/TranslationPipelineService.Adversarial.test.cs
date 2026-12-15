@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Globalization;
 using System.Text;
-using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using RealTimeTranslator.Core.Interfaces;
 using RealTimeTranslator.Core.Models;
@@ -14,14 +12,16 @@ namespace RealTimeTranslator.Tests;
 /// TranslationPipelineService の嫌がらせ (Adversarial) テスト (stst 隊員2-7)。
 /// 境界値 / 並行性 / リソース枯渇 / 状態遷移 / 型パンチ / 環境異常 の6カテゴリを統合。
 /// 対象は字幕分断ロジック (OnTranscriptDelta / OnTranscriptCompleted / FinalizePendingPartial / アイドル確定)。
-/// 既存 SentenceSplit テストでカバー済みの領域とは重複しない未カバー領域に集中。
+/// SentenceSplit テストが扱う基本の句点分割・小数点保護・強制分割は SentenceSplit 側に任せ、
+/// 本ファイルは極端入力・並行実行・リソース上限・停止後の遅延イベントなど、 そこにない観点を扱う。
+/// (一部の境界ケースは SentenceSplit 側の入力と近いが、 done 経路・SegmentId・類似重複抑制との組み合わせを見る。)
 /// </summary>
 [TestClass]
 public sealed class TranslationPipelineServiceAdversarialTests
 {
-    // ════════ 共通テストダブル (隊員2/3/5/6 が使用) ════════
+    // ════════ 共通テストダブル ════════
     // TestRealtimeTranscriber / TestVoiceActivityDetector は TestDoubles.cs に共通化 (rere v1.0.32 #B2-004)。
-    // ResourceTestTranscriber / ChaosTranscriber 等の隊員固有 mock は本ファイル内に残置。
+    // 例外を投げる ThrowOnResetVad のみ本ファイル内に残置。
 
     private static (TranslationPipelineService pipeline, TestRealtimeTranscriber transcriber, List<SubtitleItem> emitted) CreatePipeline()
         => TranslationPipelineTestFixture.Create();
@@ -108,41 +108,6 @@ public sealed class TranslationPipelineServiceAdversarialTests
     }
 
     // ════════ 隊員4 (リソース枯渇) 専用テストダブル + ファクトリ ════════
-    private sealed class ResourceTestTranscriber : IRealtimeTranscriber
-    {
-        public ConnectionState State { get; private set; } = ConnectionState.Disconnected;
-        public long TotalAudioInputSamples24kHz => 0;
-        public long ServerReportedAudioInputTokens => 0;
-        public int InputSampleRate => 24000;
-        public long DroppedAudioChunkCount => 0;
-        public event Action<string>? TranscriptDeltaReceived;
-        public event Action<string>? TranscriptCompleted;
-#pragma warning disable CS0067
-        public event Action<Exception>? ErrorReceived;
-#pragma warning restore CS0067
-        public event Action<ConnectionState>? StateChanged;
-
-        public Task ConnectAsync(OpenAIRealtimeSettings settings, CancellationToken ct = default)
-        { State = ConnectionState.Connected; StateChanged?.Invoke(State); return Task.CompletedTask; }
-        public void SendAudio(byte[] pcm16Audio) { }
-        public Task DisconnectAsync()
-        { State = ConnectionState.Disconnected; StateChanged?.Invoke(State); return Task.CompletedTask; }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        public void Dispose() { }
-
-        public void RaiseDelta(string delta) => TranscriptDeltaReceived?.Invoke(delta);
-        public void RaiseDone(string transcript) => TranscriptCompleted?.Invoke(transcript);
-    }
-
-    private sealed class ResourceTestVad : IVoiceActivityDetector
-    {
-        public int RequiredFrameSize => 512;
-        public int SampleRate => 16000;
-        public float DetectSpeechProb(ReadOnlySpan<float> frame16kHz) => 0f;
-        public void Reset() { }
-        public void Dispose() { }
-    }
-
     private sealed class ThrowOnResetVad : IVoiceActivityDetector
     {
         public int RequiredFrameSize => 512;
@@ -165,104 +130,23 @@ public sealed class TranslationPipelineServiceAdversarialTests
             }
         };
 
-        public static (TranslationPipelineService pipeline, ResourceTestTranscriber transcriber, List<SubtitleItem> emitted) Create()
+        public static (TranslationPipelineService pipeline, TestRealtimeTranscriber transcriber, List<SubtitleItem> emitted) Create()
         {
-            var transcriber = new ResourceTestTranscriber();
+            var transcriber = new TestRealtimeTranscriber();
             var pipeline = CreateRaw(transcriber);
             var emitted = new List<SubtitleItem>();
             pipeline.SubtitleGenerated += (_, item) => emitted.Add(item);
             return (pipeline, transcriber, emitted);
         }
 
-        public static TranslationPipelineService CreateRaw(ResourceTestTranscriber transcriber)
+        public static TranslationPipelineService CreateRaw(TestRealtimeTranscriber transcriber)
         {
             var audio = new TestAudioCaptureService();
             var monitor = new StubOptionsMonitor(BuildSettings());
             var settingsService = new TestSettingsService();
-            var vad = new ResourceTestVad();
+            var vad = new TestVoiceActivityDetector();
             return new TranslationPipelineService(audio, transcriber, monitor, settingsService, vad);
         }
-    }
-
-    // ════════ 隊員7 (環境異常) 専用テストダブル + ファクトリ ════════
-    private sealed class MutableOptionsMonitor : IOptionsMonitor<AppSettings>
-    {
-        public AppSettings CurrentValue { get; set; }
-        public MutableOptionsMonitor(AppSettings settings) { CurrentValue = settings; }
-        public AppSettings Get(string? name) => CurrentValue;
-        public IDisposable? OnChange(Action<AppSettings, string?> listener) => null;
-    }
-
-    private sealed class ChaosNoopVad : IVoiceActivityDetector
-    {
-        public int RequiredFrameSize => 512;
-        public int SampleRate => 16000;
-        public float DetectSpeechProb(ReadOnlySpan<float> frame16kHz) => 0f;
-        public void Reset() { }
-        public void Dispose() { }
-    }
-
-    private sealed class ChaosTranscriber : IRealtimeTranscriber
-    {
-        public ConnectionState State { get; private set; } = ConnectionState.Disconnected;
-        public long TotalAudioInputSamples24kHz => 0;
-        public long ServerReportedAudioInputTokens => 0;
-        public int InputSampleRate => 24000;
-        public long DroppedAudioChunkCount => 0;
-        public event Action<string>? TranscriptDeltaReceived;
-        public event Action<string>? TranscriptCompleted;
-#pragma warning disable CS0067
-        public event Action<Exception>? ErrorReceived;
-        public event Action<ConnectionState>? StateChanged;
-#pragma warning restore CS0067
-        public Task ConnectAsync(OpenAIRealtimeSettings settings, CancellationToken ct = default) => Task.CompletedTask;
-        public void SendAudio(byte[] pcm16Audio) { }
-        public Task DisconnectAsync() => Task.CompletedTask;
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        public void Dispose() { }
-        public void RaiseDelta(string delta) => TranscriptDeltaReceived?.Invoke(delta);
-        public void RaiseDone(string transcript) => TranscriptCompleted?.Invoke(transcript);
-    }
-
-    private static AppSettings BuildChaosSettings(double displayDuration)
-    {
-        return new AppSettings
-        {
-            OpenAIRealtime = new OpenAIRealtimeSettings
-            {
-                ApiKey = "test-key",
-                Endpoint = "wss://api.openai.com/v1/realtime/translations",
-                Model = "gpt-realtime-translate",
-                OutputLanguage = "ja",
-            },
-            Overlay = new OverlaySettings { DisplayDuration = displayDuration }
-        };
-    }
-
-    private static (TranslationPipelineService pipeline, ChaosTranscriber transcriber, List<SubtitleItem> emitted) CreateChaosPipeline(double displayDuration)
-    {
-        var transcriber = new ChaosTranscriber();
-        var audio = new TestAudioCaptureService();
-        var monitor = new MutableOptionsMonitor(BuildChaosSettings(displayDuration));
-        var settingsService = new TestSettingsService();
-        var vad = new ChaosNoopVad();
-        var pipeline = new TranslationPipelineService(audio, transcriber, monitor, settingsService, vad);
-        var emitted = new List<SubtitleItem>();
-        pipeline.SubtitleGenerated += (_, item) => { lock (emitted) { emitted.Add(item); } };
-        return (pipeline, transcriber, emitted);
-    }
-
-    private static (TranslationPipelineService pipeline, ChaosTranscriber transcriber, List<SubtitleItem> emitted, MutableOptionsMonitor monitor) CreateMutableChaosPipeline(double initialDisplayDuration)
-    {
-        var transcriber = new ChaosTranscriber();
-        var audio = new TestAudioCaptureService();
-        var monitor = new MutableOptionsMonitor(BuildChaosSettings(initialDisplayDuration));
-        var settingsService = new TestSettingsService();
-        var vad = new ChaosNoopVad();
-        var pipeline = new TranslationPipelineService(audio, transcriber, monitor, settingsService, vad);
-        var emitted = new List<SubtitleItem>();
-        pipeline.SubtitleGenerated += (_, item) => { lock (emitted) { emitted.Add(item); } };
-        return (pipeline, transcriber, emitted, monitor);
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -289,34 +173,6 @@ public sealed class TranslationPipelineServiceAdversarialTests
         transcriber.RaiseDelta("\t\t");
         var finals = emitted.Where(x => x.IsFinal).ToList();
         Assert.AreEqual(0, finals.Count, "空白のみの delta では確定文 (IsFinal) emit ゼロのはず");
-    }
-
-    /// <adversarial category="boundary" severity="med" />
-    [TestMethod]
-    [TestCategory("SentenceSplitBoundary")]
-    public void OnTranscriptDelta_SinglePeriodOnly_EmitsSinglePeriodAsFinal()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        transcriber.RaiseDelta("。");
-        var finals = emitted.Where(x => x.IsFinal).ToList();
-        Assert.AreEqual(1, finals.Count, "句点 1 文字「。」は完結文として 1 件 emit されるはず");
-        Assert.AreEqual("。", finals[0].TranslatedText);
-    }
-
-    /// <adversarial category="boundary" severity="med" />
-    [TestMethod]
-    [TestCategory("SentenceSplitBoundary")]
-    public void OnTranscriptDelta_OnlyTerminators_EmitsEachAsSeparateFinal()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        // 各文にユニークな内容を持たせて類似重複抑制を回避 (本テストの目的は句点分割の検証)
-        transcriber.RaiseDelta("あ。い。う。");
-        var finals = emitted.Where(x => x.IsFinal).ToList();
-        Assert.AreEqual(3, finals.Count, "「あ。い。う。」は 3 件の完結文に分割されるはず");
-        Assert.AreEqual("あ。", finals[0].TranslatedText);
-        Assert.AreEqual("い。", finals[1].TranslatedText);
-        Assert.AreEqual("う。", finals[2].TranslatedText);
-        Assert.AreEqual(3, finals.Select(f => f.SegmentId).Distinct().Count(), "各完結文は別 SegmentId のはず");
     }
 
     /// <adversarial category="boundary" severity="med" />
@@ -356,60 +212,6 @@ public sealed class TranslationPipelineServiceAdversarialTests
         Assert.AreEqual("あ。", finals[0].TranslatedText);
         Assert.AreEqual("。", finals[1].TranslatedText);
         Assert.AreEqual("い。", finals[2].TranslatedText);
-    }
-
-    /// <adversarial category="boundary" severity="low" />
-    [TestMethod]
-    [TestCategory("SentenceSplitBoundary")]
-    public void OnTranscriptDelta_SingleCharNoTerminator_NoFinalEmit()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        transcriber.RaiseDelta("あ");
-        var finals = emitted.Where(x => x.IsFinal).ToList();
-        Assert.AreEqual(0, finals.Count, "句点なし 1 文字では IsFinal emit ゼロのはず");
-    }
-
-    /// <adversarial category="boundary" severity="high" />
-    [TestMethod]
-    [TestCategory("SentenceSplitBoundary")]
-    public void OnTranscriptDelta_NullByteAndCRLFAndTab_NoCrashControlCharsPreservedInSentence()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        transcriber.RaiseDelta("あ\x00い\r\nう\tえ。");
-        var finals = emitted.Where(x => x.IsFinal).ToList();
-        Assert.AreEqual(1, finals.Count, "制御文字を含んでも句点で 1 件の完結文として emit されるはず");
-        Assert.AreEqual("あ\x00い\r\nう\tえ。", finals[0].TranslatedText,
-            "制御文字は句点判定に影響せず、文字列そのままが TranslatedText になるはず");
-    }
-
-    /// <adversarial category="boundary" severity="high" />
-    [TestMethod]
-    [TestCategory("SentenceSplitBoundary")]
-    public void OnTranscriptDelta_ZeroWidthAndRtlControlChars_NoCrashTreatedAsNonTerminator()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        const string zwsp = "​";
-        const string rtl = "‮";
-        const string combining = "́";
-        transcriber.RaiseDelta($"a{zwsp}b{rtl}c{combining}。");
-        var finals = emitted.Where(x => x.IsFinal).ToList();
-        Assert.AreEqual(1, finals.Count, "Unicode 制御/結合文字を含んでも句点で 1 件 emit されるはず");
-        StringAssert.EndsWith(finals[0].TranslatedText, "。", "末尾句点で区切られるはず");
-        StringAssert.Contains(finals[0].TranslatedText, zwsp, "ゼロ幅文字は文中に保持されるはず");
-    }
-
-    /// <adversarial category="boundary" severity="high" />
-    [TestMethod]
-    [TestCategory("SentenceSplitBoundary")]
-    public void OnTranscriptDelta_EmojiAndSurrogatePairBeforePeriod_NoSplitWithinSurrogate()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        var emoji = char.ConvertFromUtf32(0x1F600);
-        transcriber.RaiseDelta($"挨拶{emoji}。");
-        var finals = emitted.Where(x => x.IsFinal).ToList();
-        Assert.AreEqual(1, finals.Count, "絵文字を含んでも句点で 1 件 emit されるはず");
-        Assert.AreEqual($"挨拶{emoji}。", finals[0].TranslatedText, "サロゲートペアが分断されず文字列そのままが emit されるはず");
-        Assert.AreEqual(4, finals[0].TranslatedText.EnumerateRunes().Count(), "挨/拶/😀/。 の 4 Rune として健全にデコードできるはず");
     }
 
     /// <adversarial category="boundary" severity="high" />
@@ -784,6 +586,8 @@ public sealed class TranslationPipelineServiceAdversarialTests
     [TestMethod]
     [TestCategory("ResourceExhaustion")]
     [Timeout(10000)]
+    // プロセス全体の GC.GetTotalMemory 差分を見るため、他テストの割り当てと並列に動かさない。
+    [DoNotParallelize]
     public void OnTranscriptDelta_TenThousandTerminatedDeltas_AccumulatedTextStaysBoundedAndMemoryDoesNotLeak()
     {
         var (pipeline, transcriber, emitted) = ResourceTestPipelineFactory.Create();
@@ -807,6 +611,8 @@ public sealed class TranslationPipelineServiceAdversarialTests
     [TestMethod]
     [TestCategory("ResourceExhaustion")]
     [Timeout(10000)]
+    // Stopwatch の経過時間閾値で判定するため、並列実行の CPU 競合を避ける。
+    [DoNotParallelize]
     public void OnTranscriptDelta_NeverEndingMachineGunTalkWithoutComma_ForcedSplitWithinTimeout()
     {
         // v1.0.28: 「あ」を 50,000 件 delta → D-7 fallback で 80 文字到達のたびに切り出し試行。
@@ -832,6 +638,8 @@ public sealed class TranslationPipelineServiceAdversarialTests
     [TestMethod]
     [TestCategory("ResourceExhaustion")]
     [Timeout(10000)]
+    // Stopwatch の経過時間閾値で判定するため、並列実行の CPU 競合を避ける。
+    [DoNotParallelize]
     public void OnTranscriptCompleted_RepeatedHugeCumulativeTranscript_DiffExtractionDoesNotDegradeQuadratically()
     {
         var (pipeline, transcriber, emitted) = ResourceTestPipelineFactory.Create();
@@ -857,9 +665,11 @@ public sealed class TranslationPipelineServiceAdversarialTests
     [TestMethod]
     [TestCategory("ResourceExhaustion")]
     [Timeout(10000)]
+    // プロセス全体の GC.GetTotalMemory 差分を見るため、他テストの割り当てと並列に動かさない。
+    [DoNotParallelize]
     public void OnTranscriptCompleted_LongSessionThousandsOfSentences_MemoryGrowthWithinBudget()
     {
-        var transcriber = new ResourceTestTranscriber();
+        var transcriber = new TestRealtimeTranscriber();
         var pipeline = ResourceTestPipelineFactory.CreateRaw(transcriber);
         int finalCount = 0;
         pipeline.SubtitleGenerated += (_, item) => { if (item.IsFinal) finalCount++; };
@@ -877,33 +687,6 @@ public sealed class TranslationPipelineServiceAdversarialTests
 
             Assert.AreEqual(sentences, finalCount, $"{sentences} 文の累積 done で確定 emit が {sentences} 件のはず (実際 {finalCount})");
             Assert.IsTrue(retainedGrowth < 12 * 1024 * 1024, $"長時間セッション {sentences} 文後の retained メモリ増加 {retainedGrowth / 1024}KB が 12MB 未満であるべき");
-        }
-        finally { pipeline.Dispose(); }
-    }
-
-    /// <adversarial category="resource" severity="medium" />
-    [TestMethod]
-    [TestCategory("ResourceExhaustion")]
-    [Timeout(10000)]
-    public void OnTranscriptDelta_ManyShortIdleFinalizeCycles_NoUnboundedRetentionAcrossSegments()
-    {
-        var transcriber = new ResourceTestTranscriber();
-        var pipeline = ResourceTestPipelineFactory.CreateRaw(transcriber);
-        int finalCount = 0;
-        pipeline.SubtitleGenerated += (_, item) => { if (item.IsFinal) finalCount++; };
-        try
-        {
-            const int cycles = 20_000;
-            var before = GC.GetTotalMemory(true);
-            // 各 delta の bigram 集合を十分に異ならせて類似重複抑制の誤検出を回避。
-            // 数字のみだと trailing 0 の重複で bigram が衝突するため、
-            // ローテーションひらがな (46 種) をサフィックスに付けて多様性を保証する。
-            for (int i = 0; i < cycles; i++) transcriber.RaiseDelta($"話{i}{(char)(0x3042 + i % 46)}。");
-            var after = GC.GetTotalMemory(true);
-            long retainedGrowth = after - before;
-
-            Assert.AreEqual(cycles, finalCount, $"{cycles} サイクルの短い完結 delta で確定 emit が {cycles} 件のはず (実際 {finalCount})");
-            Assert.IsTrue(retainedGrowth < 10 * 1024 * 1024, $"{cycles} 確定サイクル後の retained メモリ増加 {retainedGrowth / 1024}KB が 10MB 未満であるべき");
         }
         finally { pipeline.Dispose(); }
     }
@@ -1041,37 +824,10 @@ public sealed class TranslationPipelineServiceAdversarialTests
     // 🎭 隊員6: 型パンチ・プロトコル違反 (Type Punching)
     // ═══════════════════════════════════════════════════════════════
 
-    /// <adversarial category="type" severity="high" />
-    [TestMethod]
-    [TestCategory("TypePunch")]
-    public void OnTranscriptDelta_NullString_IsSwallowedByGuard()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        transcriber.RaiseDelta(null!);
-        Assert.AreEqual(0, emitted.Count, "null delta は何も emit せず握られるはず");
-    }
-
-    /// <adversarial category="type" severity="critical" />
-    [TestMethod]
-    [TestCategory("TypePunch")]
-    public void OnTranscriptCompleted_NullString_DoesNotThrow()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        transcriber.RaiseDone(null!);
-        Assert.AreEqual(0, emitted.Count(x => x.IsFinal), "null done は emit ゼロで握られるはず");
-    }
-
-    /// <adversarial category="type" severity="medium" />
-    [TestMethod]
-    [TestCategory("TypePunch")]
-    public void OnTranscriptDelta_EmptyStringFlood_IsSwallowedAndNoEmit()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        for (int n = 0; n < 1000; n++) transcriber.RaiseDelta(string.Empty);
-        Assert.AreEqual(0, emitted.Count, "空文字列連打は全件ガードで握られ emit ゼロのはず");
-    }
-
-
+    // 次の型パンチ系は削除済み (対応する固有の検出は別テストが担う)。
+    //   null の delta / done: 型 (string) で保証され、 client 側でも null は空文字へ正規化される。
+    //   空文字列の連打: OnTranscriptDelta_EmptyString_NoEmitNoCrash と同じガード。
+    //   孤立サロゲート / ゼロ幅 / 制御文字: 判定が char 単位 (Rune・正規化・Trim を使わない) で通常文字と同じ扱い。
 
     /// <adversarial category="type" severity="high" />
     [TestMethod]
@@ -1085,32 +841,6 @@ public sealed class TranslationPipelineServiceAdversarialTests
         emitted.Clear();
         transcriber.RaiseDone("ABX。");
         Assert.AreEqual(0, emitted.Count(x => x.IsFinal), "途中分岐の done は prefix 不一致 skip で emit ゼロのはず");
-    }
-
-    /// <adversarial category="type" severity="high" />
-    [TestMethod]
-    [TestCategory("TypePunch")]
-    public void OnTranscriptDelta_LoneSurrogateHalf_DoesNotThrow()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        var loneHigh = "\uD83D";
-        transcriber.RaiseDelta(loneHigh + "あ。");
-        var finals = emitted.Where(x => x.IsFinal).ToList();
-        Assert.AreEqual(1, finals.Count, "孤立サロゲート混入でもクラッシュせず句点分割されるはず");
-        StringAssert.EndsWith(finals[0].TranslatedText, "。");
-    }
-
-    /// <adversarial category="type" severity="medium" />
-    [TestMethod]
-    [TestCategory("TypePunch")]
-    public void OnTranscriptCompleted_SurrogatePairSplitAcrossPrefixBoundary_DoesNotThrow()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        var emoji = "😀";
-        transcriber.RaiseDelta("あ" + "\uD83D");
-        emitted.Clear();
-        transcriber.RaiseDone("あ" + emoji + "。");
-        Assert.IsTrue(emitted.Count >= 0, "サロゲート境界破綻でもクラッシュせず到達できるはず");
     }
 
     /// <adversarial category="type" severity="high" />
@@ -1146,92 +876,6 @@ public sealed class TranslationPipelineServiceAdversarialTests
         var (p3, t3, e3) = CreatePipeline();
         t3.RaiseDelta("続くよ…");
         Assert.AreEqual(0, e3.Count(x => x.IsFinal), "三点リーダ … は SentenceTerminators 外なので確定 emit されないはず");
-    }
-
-    /// <adversarial category="type" severity="medium" />
-    [TestMethod]
-    [TestCategory("TypePunch")]
-    public void OnTranscriptCompleted_EmptyStringDone_FallbackToAccumulatedNoEmit()
-    {
-        var (pipeline, transcriber, emitted) = CreatePipeline();
-        transcriber.RaiseDone(string.Empty);
-        Assert.AreEqual(0, emitted.Count(x => x.IsFinal), "空 done は fallback 経路で newPortion 空 → emit ゼロのはず");
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    // 🌪️ 隊員7: 環境異常・カオステスト (Environmental Chaos)
-    // ═══════════════════════════════════════════════════════════════
-
-    // v1.0.27 棚卸し削除: MaxSegmentLifetime 境界値 / NaN / mid-session 変更テスト全廃 (タイマー自体が消滅)。
-
-    /// <adversarial category="chaos" severity="medium" />
-    [TestMethod]
-    [TestCategory("Chaos")]
-    public void OnTranscriptDelta_GermanCultureCommaDecimal_SentenceSplitUnaffected()
-    {
-        // v1.0.27: 最大寿命タイマー廃止のため、 アイドル確定検証は削除。
-        // de-DE カルチャでも句点分割が正常動作することのみ検証。
-        var originalCulture = CultureInfo.CurrentCulture;
-        var originalUiCulture = CultureInfo.CurrentUICulture;
-        try
-        {
-            var german = new CultureInfo("de-DE");
-            CultureInfo.CurrentCulture = german;
-            CultureInfo.CurrentUICulture = german;
-
-            var (pipeline, transcriber, emitted) = CreateChaosPipeline(displayDuration: 5.0);
-            transcriber.RaiseDelta("ドイツロケールの文。");
-
-            var finals = emitted.Where(x => x.IsFinal).ToList();
-            Assert.AreEqual(1, finals.Count, "de-DE カルチャでも句点分割が正常動作するはず (char 比較はカルチャ非依存)");
-            Assert.AreEqual("ドイツロケールの文。", finals[0].TranslatedText);
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = originalCulture;
-            CultureInfo.CurrentUICulture = originalUiCulture;
-        }
-    }
-
-    /// <adversarial category="chaos" severity="medium" />
-    [TestMethod]
-    [TestCategory("Chaos")]
-    public void OnTranscriptDelta_TurkishCultureDottedI_SentenceSplitUnaffected()
-    {
-        var originalCulture = CultureInfo.CurrentCulture;
-        try
-        {
-            CultureInfo.CurrentCulture = new CultureInfo("tr-TR");
-
-            var (pipeline, transcriber, emitted) = CreateChaosPipeline(displayDuration: 5.0);
-            transcriber.RaiseDelta("This is a title. It works.");
-
-            var finals = emitted.Where(x => x.IsFinal).ToList();
-            Assert.AreEqual(2, finals.Count, "tr-TR でも英語 '.' 区切りが 2 文に分割されるはず (char 比較はカルチャ非依存)");
-            StringAssert.EndsWith(finals[0].TranslatedText, ".");
-            StringAssert.EndsWith(finals[1].TranslatedText, ".");
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = originalCulture;
-        }
-    }
-
-    /// <adversarial category="chaos" severity="medium" />
-    [TestMethod]
-    [TestCategory("Chaos")]
-    public void OnTranscriptDone_MultilingualPunctuation_ChineseAndArabic_SplitsCorrectly()
-    {
-        var (pipeline, transcriber, emitted) = CreateChaosPipeline(displayDuration: 5.0);
-
-        const string arabic = "مرحبا بالعالم";
-        transcriber.RaiseDone($"你好。今天天气很好。{arabic}?");
-
-        var finals = emitted.Where(x => x.IsFinal).ToList();
-        Assert.AreEqual(3, finals.Count, "中国語句点 2 つ + アラビア語末尾 '?' で 3 文に分割されるはず");
-        StringAssert.EndsWith(finals[0].TranslatedText, "。");
-        StringAssert.EndsWith(finals[1].TranslatedText, "。");
-        StringAssert.Contains(finals[2].TranslatedText, arabic);
     }
 
     // v1.0.27 棚卸し削除: 最大寿命タイマー / partial 連結方式関連テスト全廃。

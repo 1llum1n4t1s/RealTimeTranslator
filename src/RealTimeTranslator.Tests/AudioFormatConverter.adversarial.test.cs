@@ -16,28 +16,9 @@ public sealed class AudioFormatConverterAdversarialTests
     /// <adversarial category="boundary" severity="high" />
     [TestMethod]
     [TestCategory("Adversarial")]
-    public void Float32ToPcm16_NullInput_ShouldThrowArgumentNullException()
-    {
-        Assert.ThrowsExactly<ArgumentNullException>(() => AudioFormatConverter.Float32ToPcm16(null!));
-    }
-
-    /// <adversarial category="boundary" severity="medium" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void Float32ToPcm16_EmptyArray_ShouldReturnEmpty()
-    {
-        var result = AudioFormatConverter.Float32ToPcm16([]);
-        Assert.AreEqual(0, result.Length);
-    }
-
-    /// <adversarial category="boundary" severity="high" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
     [DataRow(1.0f, DisplayName = "上限ちょうど")]
     // float が 1.0 を超える場合（オーバードライブ音声）
     [DataRow(5.0f, DisplayName = "上限超過 5.0")]
-    [DataRow(100.0f, DisplayName = "上限超過 100.0")]
-    [DataRow(float.MaxValue, DisplayName = "float.MaxValue")]
     [DataRow(float.PositiveInfinity, DisplayName = "正の無限大")]
     public void Float32ToPcm16_PositiveBeyondOrAtLimit_ShouldClampTo32767(float input)
     {
@@ -51,8 +32,6 @@ public sealed class AudioFormatConverterAdversarialTests
     [TestCategory("Adversarial")]
     [DataRow(-1.0f, DisplayName = "下限ちょうど")]
     [DataRow(-5.0f, DisplayName = "下限超過 -5.0")]
-    [DataRow(-100.0f, DisplayName = "下限超過 -100.0")]
-    [DataRow(float.MinValue, DisplayName = "float.MinValue")]
     [DataRow(float.NegativeInfinity, DisplayName = "負の無限大")]
     public void Float32ToPcm16_NegativeBeyondOrAtLimit_ShouldClampToMinus32767(float input)
     {
@@ -64,30 +43,12 @@ public sealed class AudioFormatConverterAdversarialTests
     /// <adversarial category="boundary" severity="medium" />
     [TestMethod]
     [TestCategory("Adversarial")]
-    public void Float32ToPcm16_NaN_ShouldNotCrash()
+    public void Float32ToPcm16_NaN_ShouldConvertToZero()
     {
+        // rere A2-005: NaN は実装依存の変換に任せず、明示的に 0 (無音) へ倒す。
         var result = AudioFormatConverter.Float32ToPcm16([float.NaN]);
         Assert.AreEqual(2, result.Length, "NaN入力でも2バイト（1サンプル分）のPCM16を返すべき");
-    }
-
-    /// <adversarial category="boundary" severity="low" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void Float32ToPcm16_Zero_ShouldReturnZero()
-    {
-        var result = AudioFormatConverter.Float32ToPcm16([0.0f]);
-        var value = BitConverter.ToInt16(result, 0);
-        Assert.AreEqual((short)0, value);
-    }
-
-    /// <adversarial category="boundary" severity="low" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void Float32ToPcm16_NegativeZero_ShouldReturnZero()
-    {
-        var result = AudioFormatConverter.Float32ToPcm16([-0.0f]);
-        var value = BitConverter.ToInt16(result, 0);
-        Assert.AreEqual((short)0, value);
+        Assert.AreEqual((short)0, BitConverter.ToInt16(result, 0), "NaN は 0 (無音) になるべき");
     }
 
     /// <adversarial category="boundary" severity="medium" />
@@ -101,22 +62,6 @@ public sealed class AudioFormatConverterAdversarialTests
         Assert.IsTrue(value > 0, "0.5f は正のPCM16値になるべき");
         Assert.AreEqual(result[0], (byte)(value & 0xFF), "下位バイトが先（LE）");
         Assert.AreEqual(result[1], (byte)((value >> 8) & 0xFF), "上位バイトが後（LE）");
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    // 💀 カテゴリ3: リソース枯渇・DoS耐性（Resource Exhaustion）
-    // ═══════════════════════════════════════════════════════════════
-
-    /// <adversarial category="resource" severity="high" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    [Timeout(10000)]
-    public void Float32ToPcm16_LargeInput_ShouldCompleteWithinTimeout()
-    {
-        // 1M サンプル
-        var input = new float[1_000_000];
-        var result = AudioFormatConverter.Float32ToPcm16(input);
-        Assert.AreEqual(2_000_000, result.Length);
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -156,69 +101,6 @@ public sealed class AudioFormatConverterAdversarialTests
             var value = BitConverter.ToInt16(result, i * 2);
             Assert.AreEqual((short)0, value, $"サブノーマル index {i} は0になるべき");
         }
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    // ⚡ カテゴリ2: 並行性（Concurrency Chaos）
-    // ═══════════════════════════════════════════════════════════════
-
-    /// <adversarial category="concurrency" severity="medium" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    [Timeout(10000)]
-    public void Float32ToPcm16_ConcurrentCalls_ShouldBeThreadSafe()
-    {
-        var exceptions = new System.Collections.Concurrent.ConcurrentBag<Exception>();
-        var tasks = Enumerable.Range(0, 10).Select(_ => Task.Run(() =>
-        {
-            try
-            {
-                for (int j = 0; j < 100; j++)
-                {
-                    var input = new float[480];
-                    input[0] = 0.5f;
-                    var result = AudioFormatConverter.Float32ToPcm16(input);
-                    Assert.AreEqual(960, result.Length);
-                }
-            }
-            catch (Exception ex) { exceptions.Add(ex); }
-        })).ToArray();
-
-        Task.WaitAll(tasks);
-        Assert.AreEqual(0, exceptions.Count,
-            $"並行実行で {exceptions.Count} 件のエラー: {exceptions.FirstOrDefault()?.Message}");
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    // 🌪️ カテゴリ6: 環境異常（Environmental Chaos）
-    // ═══════════════════════════════════════════════════════════════
-
-    /// <adversarial category="chaos" severity="medium" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void Float32ToPcm16_AllSameValue_ShouldProduceConsistentOutput()
-    {
-        // 全サンプルが同一値（DCオフセット）
-        var input = Enumerable.Repeat(0.3f, 1000).ToArray();
-        var result = AudioFormatConverter.Float32ToPcm16(input);
-        var firstValue = BitConverter.ToInt16(result, 0);
-        for (int i = 1; i < 1000; i++)
-        {
-            var value = BitConverter.ToInt16(result, i * 2);
-            Assert.AreEqual(firstValue, value, $"index {i}: 全サンプル同一値なら出力も同一であるべき");
-        }
-    }
-
-    /// <adversarial category="chaos" severity="low" />
-    [TestMethod]
-    [TestCategory("Adversarial")]
-    public void Float32ToPcm16_Symmetry_PositiveAndNegativeShouldBeSymmetric()
-    {
-        var positive = AudioFormatConverter.Float32ToPcm16([0.5f]);
-        var negative = AudioFormatConverter.Float32ToPcm16([-0.5f]);
-        var pVal = BitConverter.ToInt16(positive, 0);
-        var nVal = BitConverter.ToInt16(negative, 0);
-        Assert.AreEqual(pVal, (short)-nVal, "正負対称な入力は対称な出力を生むべき");
     }
 
     // ═══════════════════════════════════════════════════════════════

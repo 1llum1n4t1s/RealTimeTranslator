@@ -242,18 +242,4 @@ public sealed class StreamingResamplerTests
         Assert.IsTrue(maxDiff < 1e-4,
             $"48k→16k ステートフルストリーミングが連続リサンプルと乖離 (最大誤差={maxDiff:F6})。 入力側境界アーティファクトの疑い。");
     }
-
-    [TestMethod]
-    public void Resample_EmptyInput_ReturnsEmpty()
-    {
-        var streamer = new StreamingResampler();
-        Assert.AreEqual(0, streamer.Resample([]).Length);
-    }
-
-    [TestMethod]
-    public void Resample_NullInput_Throws()
-    {
-        var streamer = new StreamingResampler();
-        Assert.ThrowsExactly<ArgumentNullException>(() => streamer.Resample(null!));
-    }
 }

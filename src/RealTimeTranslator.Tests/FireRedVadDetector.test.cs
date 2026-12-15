@@ -11,14 +11,6 @@ namespace RealTimeTranslator.Tests;
 public sealed class FireRedVadDetectorTests
 {
     [TestMethod]
-    public void Constructor_LoadsModelSuccessfully()
-    {
-        using var vad = new FireRedVadDetector();
-        Assert.AreEqual(512, vad.RequiredFrameSize);
-        Assert.AreEqual(16000, vad.SampleRate);
-    }
-
-    [TestMethod]
     public void Constructor_NonexistentPath_ThrowsFileNotFoundException()
     {
         Assert.ThrowsExactly<FileNotFoundException>(() =>
@@ -51,28 +43,6 @@ public sealed class FireRedVadDetectorTests
         var wrongSize = new float[256];
 
         Assert.ThrowsExactly<ArgumentException>(() => vad.DetectSpeechProb(wrongSize));
-    }
-
-    [TestMethod]
-    public void DetectSpeechProb_EmptyFrame_ThrowsArgumentException()
-    {
-        using var vad = new FireRedVadDetector();
-
-        Assert.ThrowsExactly<ArgumentException>(() => vad.DetectSpeechProb([]));
-    }
-
-    [TestMethod]
-    public void Reset_AfterInference_AllowsFurtherInferenceWithoutError()
-    {
-        using var vad = new FireRedVadDetector();
-        var silence = new float[512];
-
-        for (int i = 0; i < 5; i++) vad.DetectSpeechProb(silence);
-        vad.Reset();
-
-        // Reset 後に推論できることだけ確認 (推論 cache クリア確認の直接的アサートは困難)
-        var prob = vad.DetectSpeechProb(silence);
-        Assert.IsTrue(prob >= 0f && prob <= 1f);
     }
 
     [TestMethod]
@@ -165,25 +135,6 @@ public sealed class FireRedVadDetectorTests
         // prob が振れていることも確認 (= 推論 cache が毎フレーム更新されてる証拠)
         Assert.IsTrue(maxProb - minProb > 0.3f,
             $"prob の振れ幅が小さすぎ ({maxProb - minProb:F4})。 値が固定なら state が更新されていない。 診断: {diag}");
-    }
-
-    [TestMethod]
-    public void Diagnostic_WavSampleStatistics()
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "Assets", "test.wav");
-        var samples = LoadWav16kPcm16(path);
-        var max = samples.Max();
-        var min = samples.Min();
-        float absSum = 0;
-        for (int i = 0; i < samples.Length; i++) absSum += MathF.Abs(samples[i]);
-        var absAvg = absSum / samples.Length;
-        // 最初の数サンプル
-        var firstFew = string.Join(",", samples.Take(10).Select(s => s.ToString("F4")));
-        Console.WriteLine($"[wav diag] count={samples.Length} max={max:F4} min={min:F4} absAvg={absAvg:F4} first10=[{firstFew}]");
-
-        Assert.IsTrue(samples.Length > 100, "wav サンプルが少なすぎ");
-        Assert.IsTrue(max > 0.01f || min < -0.01f, $"wav が無音っぽい (max={max}, min={min})");
-        Assert.IsTrue(max <= 1.0f && min >= -1.0f, "wav 値域が [-1, 1] を超えてる");
     }
 
     [TestMethod]

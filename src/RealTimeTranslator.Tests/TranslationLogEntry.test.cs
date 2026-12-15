@@ -12,6 +12,14 @@ public class TranslationLogEntryTests
     private static readonly DateTime SampleTime = new(2026, 5, 19, 12, 34, 56);
 
     [TestMethod]
+    public void FormattedTimestamp_は画面表示用の書式になる()
+    {
+        // 翻訳ログ画面が表示する書式 (MainWindow.axaml が FormattedTimestamp を直接バインドする)。
+        var entry = new TranslationLogEntry(SampleTime, "ja", "s1", "VLC", "text");
+        Assert.AreEqual("2026-05-19 12:34:56", entry.FormattedTimestamp);
+    }
+
+    [TestMethod]
     public void ToTsvLine_TextWithTab_NormalizesToSpace()
     {
         // 翻訳テキスト中のタブは半角空白に置換されて行が崩れない
@@ -84,14 +92,6 @@ public class TranslationLogEntryTests
 
         Assert.IsNotNull(parsed);
         Assert.AreEqual("line1 line2", parsed!.Text);
-    }
-
-    [TestMethod]
-    public void FormattedTimestamp_HasExpectedDisplayFormat()
-    {
-        // UI 表示用のフォーマット (T 区切りではなく半角空白区切り)
-        var entry = new TranslationLogEntry(SampleTime, "ja", "s1", "Chrome", "test");
-        Assert.AreEqual("2026-05-19 12:34:56", entry.FormattedTimestamp);
     }
 
     [TestMethod]

@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Net.NetworkInformation;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -36,9 +37,6 @@ public sealed class GeminiLiveClient : Interfaces.IGeminiLiveTranscriber
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
     private const string AllowedHost = "generativelanguage.googleapis.com";
     private const string AudioMimeType = "audio/pcm;rate=16000";
-
-    /// <summary>音声 1 秒あたりのトークン数 (公式の課金換算)。</summary>
-    internal const double AudioTokensPerSecond = 25.0;
 
     // サーバーは無通信 120 秒で 1008 切断する。最後の送信から約 60 秒で無音 PCM (100 ms) を送る。
     internal const long KeepaliveIntervalMs = 60_000;
@@ -113,7 +111,7 @@ public sealed class GeminiLiveClient : Interfaces.IGeminiLiveTranscriber
     private volatile TaskCompletionSource? _setupCompleteTcs;
 
     private readonly HashSet<string> _seenEventTypes = new(StringComparer.Ordinal);
-    private readonly object _seenEventTypesLock = new();
+    private readonly Lock _seenEventTypesLock = new();
     private const int MaxSeenEventTypes = 256;
 
     private long _totalDeltaCount;
@@ -123,7 +121,7 @@ public sealed class GeminiLiveClient : Interfaces.IGeminiLiveTranscriber
     // 出力音声 (24 kHz PCM16) の集計。usageMetadata が累積か増分か公式に明記されていないため、
     // 接続 (WebSocket セッション) ごとに最大値を持ち、新しい接続を張るたびに直前の接続の分を確定済み合計へ足す。
     // これにより再接続 (自動再接続・55 分予定更新・goAway) をまたいでも過少にならない。
-    private readonly object _outputUsageLock = new();
+    private readonly Lock _outputUsageLock = new();
     private double _confirmedOutputAudioSeconds;
     private long _currentConnectionOutputAudioBytes;
     private long _currentConnectionServerReportedTokens;
@@ -167,7 +165,7 @@ public sealed class GeminiLiveClient : Interfaces.IGeminiLiveTranscriber
     // 現在の接続の出力秒数。server 報告のトークンがあればそれを優先し、無い間は inlineData の byte 数から出す。
     private double CurrentConnectionOutputSecondsLocked()
         => _currentConnectionServerReportedTokens > 0
-            ? _currentConnectionServerReportedTokens / AudioTokensPerSecond
+            ? _currentConnectionServerReportedTokens / CostEstimator.GeminiAudioTokensPerSecond
             : _currentConnectionOutputAudioBytes / OutputBytesPerSecond;
 
     /// <summary>
@@ -847,16 +845,7 @@ public sealed class GeminiLiveClient : Interfaces.IGeminiLiveTranscriber
             {
                 if (ws.State != WebSocketState.Open) continue;
 
-                audioBatch.ResetWrittenCount();
-                var span = audioBatch.GetSpan(firstChunk.Length);
-                firstChunk.CopyTo(span);
-                audioBatch.Advance(firstChunk.Length);
-                while (channel.Reader.TryRead(out var extraChunk))
-                {
-                    span = audioBatch.GetSpan(extraChunk.Length);
-                    extraChunk.CopyTo(span);
-                    audioBatch.Advance(extraChunk.Length);
-                }
+                SendBatchDrainer.Drain(audioBatch, firstChunk, channel.Reader);
 
                 bufferWriter.ResetWrittenCount();
                 jsonWriter.Reset(bufferWriter);
@@ -1135,10 +1124,9 @@ public sealed class GeminiLiveClient : Interfaces.IGeminiLiveTranscriber
                     && inline.TryGetProperty("data", out var data)
                     && data.ValueKind == JsonValueKind.String)
                 {
-                    var encoded = data.GetString();
-                    if (!string.IsNullOrEmpty(encoded))
+                    var bytes = InlineDataDecodedLength(data);
+                    if (bytes > 0)
                     {
-                        var bytes = Base64DecodedLength(encoded);
                         lock (_outputUsageLock) _currentConnectionOutputAudioBytes += bytes;
                     }
                 }
@@ -1160,6 +1148,30 @@ public sealed class GeminiLiveClient : Interfaces.IGeminiLiveTranscriber
         if (base64[^1] == '=') padding++;
         if (base64.Length > 1 && base64[^2] == '=') padding++;
         return (long)base64.Length * 3 / 4 - padding;
+    }
+
+    /// <summary>base64 の UTF-8 バイト列 (両端の引用符を除く) をデコードせずに、復号後のバイト数を求める。</summary>
+    internal static long Base64DecodedLength(ReadOnlySpan<byte> base64Utf8)
+    {
+        if (base64Utf8.Length == 0) return 0;
+        var padding = 0;
+        if (base64Utf8[^1] == (byte)'=') padding++;
+        if (base64Utf8.Length > 1 && base64Utf8[^2] == (byte)'=') padding++;
+        return (long)base64Utf8.Length * 3 / 4 - padding;
+    }
+
+    /// <summary>
+    /// JSON 文字列要素の base64 の復号後バイト数を求める。escape を含まなければ string を作らず生の UTF-8 のまま数え、
+    /// escape を含む場合だけ <see cref="JsonElement.GetString"/> へ戻る。span は呼び出し中だけ使い、保持しない。
+    /// </summary>
+    private static long InlineDataDecodedLength(JsonElement data)
+    {
+        var raw = JsonMarshal.GetRawUtf8Value(data);
+        if (raw.Length >= 2 && raw.IndexOf((byte)'\\') < 0)
+            return Base64DecodedLength(raw[1..^1]);
+
+        var encoded = data.GetString();
+        return string.IsNullOrEmpty(encoded) ? 0 : Base64DecodedLength(encoded);
     }
 
     // usageMetadata の出力音声トークンを best-effort で拾う。同一接続内の報告値は累積とみなして最大値を採り、
@@ -1306,11 +1318,8 @@ public sealed class GeminiLiveClient : Interfaces.IGeminiLiveTranscriber
                 }
 
                 SetState(ConnectionState.Reconnecting);
-                var shift = Math.Min(currentAttempt - 1, 30);
-                var baseDelay = (int)Math.Min((long)options.ReconnectDelayMs << shift, 30000L);
-                // 同期した再接続で集中アクセスしないよう ±20% の jitter を加える。
-                var jitterPercent = (Random.Shared.NextDouble() * 0.4) - 0.2;
-                var delay = (int)Math.Clamp(baseDelay * (1.0 + jitterPercent), 100, 30000);
+                var baseDelay = ReconnectBackoff.ComputeBaseDelayMs(currentAttempt, options.ReconnectDelayMs);
+                var delay = ReconnectBackoff.ApplyJitter(baseDelay, Random.Shared.NextDouble());
                 // 予定更新の初回は障害回復待ちが不要。失敗後の再試行は通常の backoff を使う。
                 if (skipInitialDelay)
                 {

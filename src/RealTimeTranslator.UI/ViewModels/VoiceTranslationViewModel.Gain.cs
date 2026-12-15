@@ -48,14 +48,15 @@ public partial class VoiceTranslationViewModel
     private void ResetOutputGain() => OutputGainDb = 0;
 
     private static double PeakDb(double percent) => percent <= 0 ? -120d : 20d * Math.Log10(percent / 100d);
-    private static double NormalizeLevel(double percent) => Math.Clamp((PeakDb(percent) + 60d) / 60d, 0d, 1d);
-    private static string FormatLevel(double percent) => PeakDb(percent) <= -60d ? "-∞ dBFS" : $"{PeakDb(percent):0.0} dBFS";
+    private static double NormalizeLevel(double percent) => LevelMeterMath.ToNorm(PeakDb(percent));
+    private static string FormatLevel(double percent) => PeakDb(percent) <= LevelMeterMath.FloorDb ? "-∞ dBFS" : $"{PeakDb(percent):0.0} dBFS";
 
     private void UpdateClippingIndicators()
     {
         var now = Environment.TickCount64;
-        if (PeakDb(InputLevel) >= SettingsViewModel.ClipThresholdDb) _inputClipUntil = now + 1500;
-        if (PeakDb(OutputLevel) >= SettingsViewModel.ClipThresholdDb) _outputClipUntil = now + 1500;
+        var holdMs = (long)LevelMeterMath.ClipHoldDuration.TotalMilliseconds;
+        if (PeakDb(InputLevel) >= LevelMeterMath.ClipThresholdDb) _inputClipUntil = now + holdMs;
+        if (PeakDb(OutputLevel) >= LevelMeterMath.ClipThresholdDb) _outputClipUntil = now + holdMs;
         IsInputClipping = now < _inputClipUntil;
         IsOutputClipping = now < _outputClipUntil;
     }

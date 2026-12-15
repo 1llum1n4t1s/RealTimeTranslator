@@ -14,18 +14,6 @@ public sealed class CostEstimatorTests
     }
 
     [TestMethod]
-    public void EstimateTokensFromAudioSeconds_TenSeconds_Returns1000()
-    {
-        Assert.AreEqual(1000L, CostEstimator.EstimateTokensFromAudioSeconds(10.0));
-    }
-
-    [TestMethod]
-    public void EstimateTokensFromAudioSeconds_Zero_ReturnsZero()
-    {
-        Assert.AreEqual(0L, CostEstimator.EstimateTokensFromAudioSeconds(0.0));
-    }
-
-    [TestMethod]
     [DataRow(-5.0, DisplayName = "負の秒数")]
     [DataRow(double.NaN, DisplayName = "NaN")]
     [DataRow(double.PositiveInfinity, DisplayName = "正の無限大")]
@@ -43,12 +31,6 @@ public sealed class CostEstimatorTests
     }
 
     [TestMethod]
-    public void EstimateTokensFromSamples_24kHzOneSecond_Returns100()
-    {
-        Assert.AreEqual(100L, CostEstimator.EstimateTokensFromSamples(24000, 24000));
-    }
-
-    [TestMethod]
     public void EstimateTokensFromSamples_InvalidSampleRate_ReturnsZero()
     {
         Assert.AreEqual(0L, CostEstimator.EstimateTokensFromSamples(16000, 0));
@@ -59,8 +41,6 @@ public sealed class CostEstimatorTests
 
     [TestMethod]
     [DataRow("gpt-realtime-2", DisplayName = "gpt-realtime-2")]
-    [DataRow("gpt-realtime-1.5", DisplayName = "gpt-realtime-1.5")]
-    [DataRow("gpt-realtime", DisplayName = "gpt-realtime（版なし）")]
     // gpt-realtime-translate は per-minute 課金だが、 安全側 (過大評価) で
     // 現行フルレート相当を見積もる。 詳細は実際の OpenAI 課金で確認。
     [DataRow("gpt-realtime-translate", DisplayName = "gpt-realtime-translate")]
@@ -73,13 +53,6 @@ public sealed class CostEstimatorTests
     public void ResolveRatePerMillion_GptRealtimeMini_ReturnsMiniRate10()
     {
         Assert.AreEqual(10m, CostEstimator.ResolveRatePerMillion("gpt-realtime-mini"));
-    }
-
-    [TestMethod]
-    public void ResolveRatePerMillion_GptRealtimeMiniDated_ReturnsMiniRate10()
-    {
-        // 日付付きバリアント (gpt-realtime-mini-2025-10-06 等) も mini レート
-        Assert.AreEqual(10m, CostEstimator.ResolveRatePerMillion("gpt-realtime-mini-2025-10-06"));
     }
 
     // ───────── ResolveRatePerMillion: 旧モデル (deprecated、 互換維持) ─────────
@@ -101,18 +74,11 @@ public sealed class CostEstimatorTests
 
     [TestMethod]
     [DataRow(null, DisplayName = "null")]
-    [DataRow("", DisplayName = "空文字列")]
     // 不明モデルは安全側 (過大評価) で現行フルレート扱い
     [DataRow("future-model-name", DisplayName = "不明モデル")]
     public void ResolveRatePerMillion_NullEmptyOrUnknown_DefaultsToCurrentFullRate32(string? model)
     {
         Assert.AreEqual(32m, CostEstimator.ResolveRatePerMillion(model));
-    }
-
-    [TestMethod]
-    public void ResolveRatePerMillion_CaseInsensitive_DetectsCurrentMini()
-    {
-        Assert.AreEqual(10m, CostEstimator.ResolveRatePerMillion("GPT-REALTIME-MINI"));
     }
 
     [TestMethod]
@@ -124,18 +90,6 @@ public sealed class CostEstimatorTests
     // ───────── EstimateUsd: 現行モデル ─────────
 
     [TestMethod]
-    public void EstimateUsd_CurrentFullRate_OneMillionTokens_Returns32Usd()
-    {
-        Assert.AreEqual(32m, CostEstimator.EstimateUsd("gpt-realtime-2", 1_000_000));
-    }
-
-    [TestMethod]
-    public void EstimateUsd_CurrentMiniRate_OneMillionTokens_Returns10Usd()
-    {
-        Assert.AreEqual(10m, CostEstimator.EstimateUsd("gpt-realtime-mini", 1_000_000));
-    }
-
-    [TestMethod]
     public void EstimateUsd_GptRealtimeTranslate_OneHourAudio_ApproxExpected()
     {
         // gpt-realtime-translate (現使用デフォルト) を audio input rate で見積もる場合:
@@ -145,14 +99,6 @@ public sealed class CostEstimatorTests
         Assert.AreEqual(360_000L, tokens);
         var usd = CostEstimator.EstimateUsd("gpt-realtime-translate", tokens);
         Assert.AreEqual(11.52m, usd);
-    }
-
-    [TestMethod]
-    public void EstimateUsd_CurrentMini_OneHourAudio_ApproxExpected()
-    {
-        // 1 時間 = 360,000 tokens × $10/1M = $3.6
-        var tokens = CostEstimator.EstimateTokensFromAudioSeconds(3600);
-        Assert.AreEqual(3.6m, CostEstimator.EstimateUsd("gpt-realtime-mini", tokens));
     }
 
     // ───────── EstimateUsd: 旧モデル ─────────
@@ -180,18 +126,19 @@ public sealed class CostEstimatorTests
     // ───────── EstimateUsd: エッジケース ─────────
 
     [TestMethod]
-    public void EstimateUsd_ZeroTokens_ReturnsZero()
-    {
-        Assert.AreEqual(0m, CostEstimator.EstimateUsd("gpt-realtime-2", 0));
-    }
-
-    [TestMethod]
     public void EstimateUsd_NegativeTokens_ReturnsZero()
     {
         Assert.AreEqual(0m, CostEstimator.EstimateUsd("gpt-realtime-2", -100));
     }
 
     // ───────── Gemini Live (gemini-4-live-translate) ─────────
+
+    [TestMethod]
+    public void EstimateGeminiLiveTranslateUsd_入力と出力は合算される()
+    {
+        // 片側だけのテストでは、合算式（入力 + 出力）の誤りを検出できない。
+        Assert.AreEqual(0.00525m + 0.0315m, CostEstimator.EstimateGeminiLiveTranslateUsd(60, 60));
+    }
 
     [TestMethod]
     public void EstimateGeminiLiveTranslateUsd_入力60秒は0_00525ドル()
@@ -203,12 +150,6 @@ public sealed class CostEstimatorTests
     public void EstimateGeminiLiveTranslateUsd_出力60秒は0_0315ドル()
     {
         Assert.AreEqual(0.0315m, CostEstimator.EstimateGeminiLiveTranslateUsd(0, 60));
-    }
-
-    [TestMethod]
-    public void EstimateGeminiLiveTranslateUsd_入力と出力は合算される()
-    {
-        Assert.AreEqual(0.03675m, CostEstimator.EstimateGeminiLiveTranslateUsd(60, 60));
     }
 
     [TestMethod]

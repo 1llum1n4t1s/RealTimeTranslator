@@ -14,7 +14,7 @@ public interface ISettingsService
     Task SaveAsync(AppSettings settings);
 
     /// <summary>
-    /// AppSettings 内の機微フィールド (OpenAIRealtime.ApiKey) を DPAPI で in-place 復号する。
+    /// AppSettings 内の機微フィールド (OpenAIRealtime.ApiKey / Gemini.ApiKey) を DPAPI で in-place 復号する。
     /// 設定読み込み直後と IOptionsMonitor.OnChange 後に呼ぶことで後段の consumer は平文を扱える。
     /// rere レビュー B1-003: TranslationPipelineService が static SettingsService.DecryptApiKeyInPlace を
     /// 直叩きする Service Locator アンチパターンを解消するため interface 経由化。
@@ -122,7 +122,7 @@ public class SettingsService : ISettingsService
     /// <remarks>
     /// 一時ファイルに書き出してから File.Replace / Move でアトミックに置き換えることで、
     /// プロセス中断・電源断時に settings.json が部分書込のまま壊れることを防ぐ。
-    /// 機微フィールド（OpenAIRealtime.ApiKey）は DPAPI で暗号化してから JSON 化する。
+    /// 機微フィールド（OpenAIRealtime.ApiKey / Gemini.ApiKey）は DPAPI で暗号化してから JSON 化する。
     /// </remarks>
     public async Task SaveAsync(AppSettings settings)
     {
@@ -165,26 +165,19 @@ public class SettingsService : ISettingsService
     /// 機微フィールド（OpenAIRealtime.ApiKey / Gemini.ApiKey）を DPAPI 暗号化したシャロークローンを返す。
     /// 呼び出し側の元オブジェクトは平文のまま保持される。
     ///
-    /// ⚠️ ここはフィールド追加時のコピー漏れが「autosave のたびに設定が default へ静かに戻る」バグになる
-    /// 定番の罠 (C2-001 / DeltaIdleFinalizeMs)。 コピー漏れ検出のため internal 公開してテストから直接検証する
+    /// 全プロパティは <see cref="AppSettings.ShallowClone"/> で浅くコピーするため、項目を足してもコピー漏れで
+    /// default へ戻らない。独立したコピーが必要な <c>VoiceTranslation</c> と、暗号化が必要な
+    /// <c>OpenAIRealtime</c> / <c>Gemini</c> だけ差し替える。テストから直接検証できるよう internal 公開する
     /// (InternalsVisibleTo=RealTimeTranslator.Tests)。
     /// </summary>
-    internal static AppSettings CloneWithEncryptedSecrets(AppSettings source) => new()
+    internal static AppSettings CloneWithEncryptedSecrets(AppSettings source)
     {
-        Overlay = source.Overlay,
-        AudioCapture = source.AudioCapture,
-        VoiceTranslation = source.VoiceTranslation.Clone(),
-        OpenAIRealtime = CloneWithEncryptedApiKey(source.OpenAIRealtime),
-        SubtitleProvider = source.SubtitleProvider,
-        Gemini = CloneWithEncryptedApiKey(source.Gemini),
-        LastSelectedProcessName = source.LastSelectedProcessName,
-        LastSelectedProcessId = source.LastSelectedProcessId,
-        Update = source.Update,
-        TranslationLog = source.TranslationLog,
-        // ウィンドウサイズもコピー対象に含める (含めないと autosave のたびに 0 にリセットされる)。
-        WindowWidth = source.WindowWidth,
-        WindowHeight = source.WindowHeight,
-    };
+        var clone = source.ShallowClone();
+        clone.VoiceTranslation = source.VoiceTranslation.Clone();
+        clone.OpenAIRealtime = CloneWithEncryptedApiKey(source.OpenAIRealtime);
+        clone.Gemini = CloneWithEncryptedApiKey(source.Gemini);
+        return clone;
+    }
 
     /// <inheritdoc />
     public void DecryptApiKey(AppSettings settings) => DpapiHelper.DecryptInPlace(settings);

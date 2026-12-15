@@ -5,7 +5,7 @@ using NAudio.Wave.SampleProviders;
 namespace RealTimeTranslator.Core.Services;
 
 /// <summary>
-/// float32 と PCM16 (little endian) の相互変換。OpenAI へ送る 24 kHz / mono / PCM16 と、
+/// float32 と PCM16 (little endian) の相互変換。字幕クライアントへ送る mono / PCM16 (送信レートは OpenAI 24 kHz / Gemini 16 kHz) と、
 /// OpenAI から受け取る PCM16 を再生用 float へ戻す経路が共用する。
 /// </summary>
 public static class AudioFormatConverter
@@ -42,7 +42,7 @@ public static class AudioFormatConverter
 
 /// <summary>
 /// セッションをまたいで状態を保持するストリーミングリサンプラ (任意のレート間。 既定は 16kHz → 24kHz)。
-/// 字幕経路の 48k→16k / 48k→24k、 ボイス通訳のマイク→16k/24k、 出力機器向けの変換が使う。
+/// 字幕経路の 48k→16k (VAD 用) / 48k→送信レート (OpenAI 24k / Gemini 16k)、 ボイス通訳のマイク→16k/24k、 出力機器向けの変換が使う。
 ///
 /// ⚠️ 重要: 旧実装 (一括リサンプル関数、 撤去済み) は呼び出しごとに
 /// WdlResamplingSampleProvider を新規生成していたため、 連続音声を細切れ (例: VAD ゲートの
@@ -89,20 +89,20 @@ public sealed class StreamingResampler
     }
 
     /// <summary>
-    /// 入力フレームを targetSampleRate へリサンプルして返す。 連続して呼ぶことで
+    /// 入力フレーム (sourceSampleRate の mono float) を targetSampleRate へリサンプルして返す。 連続して呼ぶことで
     /// フィルタヒストリが引き継がれ、 フレーム境界のアーティファクトが出ない。
     /// 入力 N サンプルに対し出力は約 N × target/source だが、 フィルタ遅延 (sinc 補間の先読み) のため
     /// 各呼び出しの出力数は変動する (トータルでは帳尻が合う)。
     /// </summary>
-    public float[] Resample(float[] input16k)
+    public float[] Resample(float[] input)
     {
-        ArgumentNullException.ThrowIfNull(input16k);
-        if (input16k.Length == 0) return [];
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.Length == 0) return [];
 
         // 追記型キューに入力を足す。 WDL が sinc 補間の先読みで消費しきれなかった
         // 未消費サンプルは _source 内に保持され、 次回の入力と連続して供給される。
-        _source.Append(input16k);
-        _totalInSamples += input16k.Length;
+        _source.Append(input);
+        _totalInSamples += input.Length;
 
         // これまでの総入力に対応すべき総出力数 − 既に出力した数 = 今回出すべき数。
         // ただし末尾 LatencyMarginOut サンプルは保留して次回に回す。 こうしないと WDL が

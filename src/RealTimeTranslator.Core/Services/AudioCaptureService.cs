@@ -6,6 +6,7 @@ using RealTimeTranslator.Core.Interfaces;
 using RealTimeTranslator.Core.Models;
 
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 // System.Linq / System.Threading は GlobalUsings に含まれるため明示 using 不要 (rere /opop Cleaner #4)。
@@ -25,11 +26,14 @@ public class AudioCaptureService : IAudioCaptureService
     private const int MaxBufferSize = 48000; // 最大バッファサイズ（1秒分の48kHzオーディオ）
     private static readonly WaveFormat ProcessLoopbackFormat = new(48000, 16, 2);
     private ICaptureRecorder? _capture;
-    private readonly AudioCaptureSettings _settings;
     private readonly Func<int, CancellationToken, Task<ICaptureRecorder>> _createRecorder;
-    // Queue&lt;float&gt; を使うことで先頭からの Dequeue が O(1) になる。
-    // 旧 List&lt;float&gt;.RemoveRange(0, N) は内部 memmove で O(残量) だった。
-    private readonly Queue<float> _audioBuffer = new();
+    // 未送出のモノラル float を溜める配列。[_bufferStart, _bufferStart + _bufferCount) が有効範囲で、
+    // chunk は Array.Copy で切り出す (旧 Queue<float> の1サンプルずつの Enqueue/Dequeue をやめた)。
+    // 配列は内部バッファであり、発火する chunk は必ず別の新規配列にする (pipeline が chunk を保持して書き換えるため)。
+    private float[] _audioBuffer = new float[AudioChunkDurationMs * 48 * 2];
+    private int _bufferStart;
+    private int _bufferCount;
+    private static readonly Guid PcmSubFormat = new("00000001-0000-0010-8000-00aa00389b71");
     private readonly System.Threading.Lock _bufferLock = new();
     private bool _isCapturing;
     private volatile bool _isDisposed;
@@ -60,16 +64,14 @@ public class AudioCaptureService : IAudioCaptureService
     /// </summary>
     public event EventHandler<CaptureStatusEventArgs>? CaptureStatusChanged;
 
-    public AudioCaptureService(AudioCaptureSettings? settings = null)
-        : this(settings, CreateProcessLoopbackRecorderAsync)
+    public AudioCaptureService()
+        : this(CreateProcessLoopbackRecorderAsync)
     {
     }
 
     internal AudioCaptureService(
-        AudioCaptureSettings? settings,
         Func<int, CancellationToken, Task<ICaptureRecorder>> createRecorder)
     {
-        _settings = settings ?? new AudioCaptureSettings();
         _createRecorder = createRecorder;
     }
 
@@ -115,10 +117,10 @@ public class AudioCaptureService : IAudioCaptureService
 
         lock (_bufferLock)
         {
-            // SampleRate は保存済み設定との互換のため保持する。取得は 48 kHz 固定で、
-            // 16/24 kHz への変換は TranslationPipelineService が担うため、ここでは形式を作らない。
-            _settings.SampleRate = settings.SampleRate;
-            _audioBuffer.Clear();
+            // 取得は 48 kHz 固定で、送信レートへの変換は TranslationPipelineService が担う。
+            // 設定値は保持せず、未送出のバッファだけを破棄する。
+            _bufferStart = 0;
+            _bufferCount = 0;
         }
     }
 
@@ -165,7 +167,11 @@ public class AudioCaptureService : IAudioCaptureService
         CleanupCapture();
         _isCapturing = false;
 
-        _audioBuffer.Clear();
+        lock (_bufferLock)
+        {
+            _bufferStart = 0;
+            _bufferCount = 0;
+        }
         _hasReceivedNonSilentDataSinceStart = false;
         _loggedPlaceholderWarning = false;
 
@@ -243,7 +249,7 @@ public class AudioCaptureService : IAudioCaptureService
 
             try
             {
-                await Task.Delay(RetryIntervalMs, cancellationToken);
+                await Task.Delay(RetryIntervalMs, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -402,14 +408,19 @@ public class AudioCaptureService : IAudioCaptureService
         // Rent は要求以上のサイズを返すため、 サイズ参照箇所は必ず buffer.Length を使う。
         var bytesRecorded = buffer.Length;
         var bufferCopy = ArrayPool<byte>.Shared.Rent(bytesRecorded);
+        float[]? rentedSamples = null;
         try
         {
             buffer.CopyTo(bufferCopy);
 
             var sourceFormat = capture.WaveFormat;
+            var useFastPath = CanUseFastPcm16Path(sourceFormat);
             var callCount = Interlocked.Increment(ref _dataAvailableCallCount);
             if (callCount == 1)
             {
+                LoggerService.LogInfo(useFastPath
+                    ? "[Capture] 変換経路: 16bit PCM 直接変換 (高速経路)"
+                    : $"[Capture] 変換経路: NAudio 経由 (Encoding={sourceFormat.Encoding}, Bits={sourceFormat.BitsPerSample}, Channels={sourceFormat.Channels})");
                 if (debugEnabled)
                     LoggerService.LogDebug($"[Capture] WaveFormat: Encoding={sourceFormat.Encoding}, SampleRate={sourceFormat.SampleRate}, Channels={sourceFormat.Channels}, BitsPerSample={sourceFormat.BitsPerSample}");
                 // D-C1 止血: 上層 (TranslationPipelineService) の StreamingResampler は 48000Hz 固定でハードコードされている。
@@ -428,8 +439,23 @@ public class AudioCaptureService : IAudioCaptureService
                 var hex = BitConverter.ToString(bufferCopy, 0, len).Replace("-", " ");
                 LoggerService.LogDebug($"[Capture] #{callCount} bufferCopy (first {len} bytes): {hex}");
             }
-            // NAudio の RawSourceWaveStream ＋ ToSampleProvider で float 変換（2ch の場合は StereoToMono 含む）
-            var samples = ConvertToFloat(bufferCopy, bytesRecorded, sourceFormat);
+            // 16bit PCM の 1ch / 2ch は span から直接 mono float へ変換する (毎回の MemoryStream・Provider 生成を避ける)。
+            // それ以外は NAudio の RawSourceWaveStream ＋ ToSampleProvider で float 変換（2ch の場合は StereoToMono 含む）
+            float[] sampleArray;
+            int sampleCount;
+            if (useFastPath)
+            {
+                var channels = sourceFormat.Channels;
+                rentedSamples = ArrayPool<float>.Shared.Rent(Math.Max(1, bytesRecorded / (2 * channels)));
+                sampleCount = ConvertPcm16ToMonoFloat(bufferCopy.AsSpan(0, bytesRecorded), channels, rentedSamples);
+                sampleArray = rentedSamples;
+            }
+            else
+            {
+                sampleArray = ConvertToFloat(bufferCopy, bytesRecorded, sourceFormat);
+                sampleCount = sampleArray.Length;
+            }
+            var samples = sampleArray.AsSpan(0, sampleCount);
 
             // max スキャン・raw16 範囲・avg は「無音フラグ未確定時」または「診断ログ出力時」のみ計算する。
             // フラグ確定後 (= 一度でも有音を受信後) の常時全サンプル走査 (約10回/秒) は
@@ -475,7 +501,7 @@ public class AudioCaptureService : IAudioCaptureService
             // チャンク境界 (~10ms) で WdlResamplingSampleProvider 新規生成による振幅最大 90% の
             // クリックノイズが入り、 ARC Raiders 等の動的音声で VAD/STT を断続的に騙していた。
             // この層では mono 化 (StereoToMono) と native rate 切り出しだけ行い、 リサンプルは
-            // TranslationPipelineService 側で「48k→16k (VAD判定用)」「48k→24k (送信用)」の
+            // TranslationPipelineService 側で「48k→16k (VAD判定用)」「48k→送信レート (送信用)」の
             // 2 経路に分岐させてステートフル StreamingResampler で行う設計に変更 (2026-05-24)。
             // v1.0.27 で「2 経路は無駄」と統合 (48k→16k→24k) したが、 v1.0.36 で並列 2 系統に
             // revert (中継 16k の Nyquist 8kHz 高域カットが transcribe 精度を下げていたため)。
@@ -483,42 +509,117 @@ public class AudioCaptureService : IAudioCaptureService
             {
                 var sampleRate = sourceFormat.SampleRate;
 
-                foreach (var s in samples)
-                {
-                    _audioBuffer.Enqueue(s);
-                }
+                AppendToBuffer(samples);
 
-                // バッファサイズが上限を超えた場合は先頭から O(1) で破棄
-                if (_audioBuffer.Count > MaxBufferSize)
+                // バッファサイズが上限を超えた場合は先頭から破棄 (開始位置を進めるだけ)
+                if (_bufferCount > MaxBufferSize)
                 {
-                    var excessSamples = _audioBuffer.Count - MaxBufferSize;
-                    for (var i = 0; i < excessSamples; i++)
-                    {
-                        _audioBuffer.Dequeue();
-                    }
+                    var excessSamples = _bufferCount - MaxBufferSize;
+                    _bufferStart += excessSamples;
+                    _bufferCount -= excessSamples;
                     if (debugEnabled)
                         LoggerService.LogDebug($"Audio buffer overflow prevented: removed {excessSamples} samples");
                 }
 
-                // 一定量のデータが溜まったらイベントを発火（Queue.Dequeue は O(1)）
+                // 一定量のデータが溜まったらイベントを発火。
+                // chunk は pipeline が保持・書き換えるため、毎回新しい配列へ Array.Copy で切り出す (プールしない)。
+                // ハンドラーからの ApplySettings 再入でバッファが空になっても、条件を毎回再評価するので安全。
                 var samplesPerChunk = sampleRate * AudioChunkDurationMs / 1000;
-                while (_audioBuffer.Count >= samplesPerChunk)
+                while (_bufferCount >= samplesPerChunk)
                 {
                     var chunk = new float[samplesPerChunk];
-                    for (var i = 0; i < samplesPerChunk; i++)
-                    {
-                        chunk[i] = _audioBuffer.Dequeue();
-                    }
+                    Array.Copy(_audioBuffer, _bufferStart, chunk, 0, samplesPerChunk);
+                    _bufferStart += samplesPerChunk;
+                    _bufferCount -= samplesPerChunk;
 
-                    AudioDataAvailable?.Invoke(this, new AudioDataEventArgs(chunk, DateTime.Now));
+                    AudioDataAvailable?.Invoke(this, new AudioDataEventArgs(chunk));
+                }
+
+                // 残りを先頭へ詰める (次回の追記で配列端を越えないため)
+                if (_bufferStart > 0)
+                {
+                    if (_bufferCount > 0)
+                        Array.Copy(_audioBuffer, _bufferStart, _audioBuffer, 0, _bufferCount);
+                    _bufferStart = 0;
                 }
             }
         }
         finally
         {
             // ArrayPool 借用は確実に返却 (例外経路含む)。 clearArray=false でゼロ化省略 (audio data は機微性低)。
+            if (rentedSamples != null)
+                ArrayPool<float>.Shared.Return(rentedSamples);
             ArrayPool<byte>.Shared.Return(bufferCopy);
         }
+    }
+
+    /// <summary>_bufferLock 内で呼ぶ。未送出バッファの末尾へ追記する (必要なら詰め直し・拡張)。</summary>
+    private void AppendToBuffer(ReadOnlySpan<float> samples)
+    {
+        if (samples.IsEmpty)
+            return;
+
+        if (_bufferStart > 0)
+        {
+            if (_bufferCount > 0)
+                Array.Copy(_audioBuffer, _bufferStart, _audioBuffer, 0, _bufferCount);
+            _bufferStart = 0;
+        }
+
+        var required = _bufferCount + samples.Length;
+        if (required > _audioBuffer.Length)
+        {
+            var grown = new float[Math.Max(required, _audioBuffer.Length * 2)];
+            Array.Copy(_audioBuffer, 0, grown, 0, _bufferCount);
+            _audioBuffer = grown;
+        }
+
+        samples.CopyTo(_audioBuffer.AsSpan(_bufferCount));
+        _bufferCount += samples.Length;
+    }
+
+    /// <summary>
+    /// 高速経路の対象か。Encoding が PCM、または Extensible で SubFormat が PCM、かつ 16bit・1〜2ch。
+    /// </summary>
+    internal static bool CanUseFastPcm16Path(WaveFormat format)
+    {
+        if (format.BitsPerSample != 16 || format.Channels < 1 || format.Channels > 2)
+            return false;
+        if (format.Encoding == WaveFormatEncoding.Pcm)
+            return true;
+        return format.Encoding == WaveFormatEncoding.Extensible
+            && format is WaveFormatExtensible extensible
+            && extensible.SubFormat == PcmSubFormat;
+    }
+
+    /// <summary>
+    /// 16bit PCM (リトルエンディアン) の 1ch / 2ch を mono float へ直接変換する。
+    /// 式は NAudio 経路 (Pcm16BitToSampleProvider の s/32768f と StereoToMonoSampleProvider の左右 0.5 倍加算) と同じ。
+    /// フレーム境界に満たない末尾バイトは捨てる。書き込んだサンプル数を返す。
+    /// </summary>
+    internal static int ConvertPcm16ToMonoFloat(ReadOnlySpan<byte> source, int channels, Span<float> destination)
+    {
+        if (channels == 1)
+        {
+            var count = source.Length / 2;
+            for (var i = 0; i < count; i++)
+            {
+                destination[i] = BinaryPrimitives.ReadInt16LittleEndian(source.Slice(i * 2, 2)) / 32768f;
+            }
+            return count;
+        }
+        if (channels == 2)
+        {
+            var frames = source.Length / 4;
+            for (var i = 0; i < frames; i++)
+            {
+                var left = BinaryPrimitives.ReadInt16LittleEndian(source.Slice(i * 4, 2)) / 32768f;
+                var right = BinaryPrimitives.ReadInt16LittleEndian(source.Slice(i * 4 + 2, 2)) / 32768f;
+                destination[i] = (left * 0.5f) + (right * 0.5f);
+            }
+            return frames;
+        }
+        throw new ArgumentOutOfRangeException(nameof(channels), "高速経路は 1ch / 2ch のみ対応です。");
     }
 
     private void OnRecordingStopped(object? sender, StoppedEventArgs e)
@@ -601,10 +702,6 @@ public class AudioCaptureService : IAudioCaptureService
         var totalRead = sourceProvider.Read(allSamples);
         return ConvertToMono(allSamples.AsSpan(0, totalRead).ToArray(), format.Channels);
     }
-
-    // 旧 Resample(samples, sourceRate, targetRate) は削除。
-    // チャンクごとに WdlResamplingSampleProvider を新規生成する設計が境界クリックノイズの
-    // 元凶だったため StreamingResampler 経由に置き換え済み (2026-05-24)。
 
     /// <summary>
     /// マルチチャンネルをモノラルにダウンミックス（平均）。2ch は ConvertToFloat 内で StereoToMonoSampleProvider を使用するため、主に 3ch 以上で使用。

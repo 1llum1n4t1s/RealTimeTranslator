@@ -70,22 +70,34 @@ public class SubtitleDisplayItemTests
     }
 
     /// <summary>
-    /// partial 連続 Update で _displayUpdatedTimestamp が毎回リセットされ、 同じ字幕が画面に残り続けることを検証。
-    /// (短時間で次の delta が来る通常ケース)
+    /// 表示時間の途中 (フェード中) まで経過した字幕へ Update が来ると、 表示開始時刻と不透明度がリセットされ、
+    /// 同じ字幕が画面に残り続けることを検証する。
+    /// 構築から Update までは実時間がほとんど進まないため、 更新時刻 (_displayUpdatedTimestamp) を過去へずらして
+    /// 時間経過を表現する。 Update 内のリセットを消すと、 経過済みの時刻のまま削除対象になって失敗する。
     /// </summary>
     [TestMethod]
     public void Update_MultiplePartialUpdates_ExtendsDisplayEnd()
     {
-        var settings = BuildSettings(displayDurationSec: 1.0);
+        var settings = BuildSettings(displayDurationSec: 1.0, fadeOutSec: 0.5);
         var display = new SubtitleDisplayItem(BuildItem("seg-1", "そ", isFinal: false), settings);
+        var timestampField = typeof(SubtitleDisplayItem).GetField(
+            "_displayUpdatedTimestamp",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.IsNotNull(timestampField, "SubtitleDisplayItem の更新時刻フィールドが見つからない (名前変更時は本テストも追随する)");
 
-        // 500ms 待機相当で Update → _displayUpdatedTimestamp がリセットされる
         foreach (var text in new[] { "そし", "そして", "そして、血液" })
         {
+            // 前回更新から 1.25 秒経過 (DisplayDuration 1.0 秒 + フェード 0.5 秒の中間) した状態を再現する。
+            timestampField.SetValue(display, Stopwatch.GetTimestamp() - Stopwatch.Frequency * 5 / 4);
+            Assert.IsFalse(display.ShouldRemove(Stopwatch.GetTimestamp()), "前提: フェード中なのでまだ削除されない");
+            Assert.IsTrue(display.Opacity < 1.0, "前提: フェード中は不透明度が下がっている");
+
             display.Update(BuildItem("seg-1", text, isFinal: false), settings);
-            // Update 直後は DisplayDuration 中
+
+            Assert.AreEqual(1.0, display.Opacity, $"Update 直後 ('{text}') は不透明度が戻るはず");
+            // リセットされていれば 0.5 秒後でも DisplayDuration 中。 リセットされていなければ 1.75 秒経過で削除対象になる。
             Assert.IsFalse(display.ShouldRemove(Stopwatch.GetTimestamp() + Stopwatch.Frequency / 2),
-                $"Update 直後 ('{text}') は DisplayDuration 中で残るはず");
+                $"Update 直後 ('{text}') は表示開始時刻がリセットされて残るはず");
         }
     }
 }

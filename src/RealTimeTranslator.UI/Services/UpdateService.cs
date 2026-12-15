@@ -124,7 +124,7 @@ public class UpdateService : IUpdateService
                 cancellationToken.ThrowIfCancellationRequested();
                 // SimpleWebSource: Cloudflare R2 (静的 HTTP ホスティング) から `<UpdateBaseUrl>/releases.{channel}.json`
                 // を直接 GET し、同ディレクトリの nupkg をダウンロードする。channel はインストール時の値を
-                // Velopack が内部記憶して自動再利用するため、明示指定は不要 (win / win-arm64)。
+                // Velopack が内部記憶して自動再利用するため、明示指定は不要 (配信チャンネルは win-x64)。
                 var source = new SimpleWebSource(feedUri.AbsoluteUri.TrimEnd('/'));
                 var manager = new UpdateManager(source);
 

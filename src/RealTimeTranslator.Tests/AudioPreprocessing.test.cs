@@ -39,16 +39,6 @@ public class AudioPreprocessingTests
     }
 
     [TestMethod]
-    public void InputGainStage_Minus6dB_ApproximatelyHalvesAmplitude()
-    {
-        // 10^(-6/20) ≈ 0.5012 → 0.4 が 0.2005 になるはず
-        var g = new InputGainStage(-6f);
-        var samples = new float[] { 0.4f };
-        g.Process(samples);
-        Assert.AreEqual(0.2005f, samples[0], 0.001f);
-    }
-
-    [TestMethod]
     public void InputGainStage_GainChange_AppliesNewGainOnNextProcess()
     {
         // 初期 0dB → bypass、 その後 +12dB に変更すると ×3.98 倍

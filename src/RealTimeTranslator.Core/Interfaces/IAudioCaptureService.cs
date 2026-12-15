@@ -49,5 +49,5 @@ public interface IAudioCaptureService : IDisposable
 /// <param name="Error">実行中のキャプチャが予期せず停止した原因。通常の状態遷移では <see langword="null"/>。</param>
 public sealed record CaptureStatusEventArgs(string Message, bool IsWaiting = false, Exception? Error = null);
 
-/// <summary>音声データイベント引数 (キャプチャ形式 48kHz mono float32 の 100 ms チャンク + タイムスタンプ)。</summary>
-public sealed record AudioDataEventArgs(float[] AudioData, DateTime Timestamp);
+/// <summary>音声データイベント引数 (キャプチャ形式 48kHz mono float32 の 100 ms チャンク)。</summary>
+public sealed record AudioDataEventArgs(float[] AudioData);

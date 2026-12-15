@@ -15,13 +15,13 @@ namespace RealTimeTranslator.UI.ViewModels;
 /// データフロー:
 /// 1. 起動時に <see cref="ITranslationLogger.ReadAllAsync"/> で過去の TSV ファイルを最新 N 件読み込み
 /// 2. MainViewModel.OnSubtitleGenerated で確定字幕が生成されるたびに <see cref="AddEntry"/> を呼び出し
-/// 3. ObservableCollection で UI バインド (ListBox の ItemsControl)
+/// 3. ObservableCollection で UI バインド (ScrollViewer 内の ItemsControl)
 /// 4. メモリ上限 (MaxDisplayEntries) を超えたら古い側から削除 (ファイルには残る)
 /// </summary>
 public partial class TranslationLogViewModel : ObservableObject
 {
     // メモリ上に保持する最大エントリ数。 これを超えたら古い側を Remove (ファイルには引き続き残る)。
-    // ADV ログとしては数千件保持していても Avalonia の VirtualizingStackPanel で快適に動く想定。
+    // 表示は仮想化しない ItemsControl (ScrollViewer 内) なので、 描画コストを抑えるため件数を 2000 件に制限する。
     private const int MaxDisplayEntries = 2000;
 
     // 起動時に読み込む過去ログの最大件数。 Read コスト + 初期表示量のバランスを考えて 1000 件に。
@@ -35,7 +35,7 @@ public partial class TranslationLogViewModel : ObservableObject
     private bool _isHistoryLoaded;
     private int _historyGeneration;
 
-    /// <summary>翻訳ログの全エントリ。 ListBox の ItemsSource にバインドする。</summary>
+    /// <summary>翻訳ログの全エントリ。 ItemsControl の ItemsSource にバインドする。</summary>
     [ObservableProperty]
     public partial ObservableCollection<TranslationLogEntry> Entries { get; set; } = new();
 

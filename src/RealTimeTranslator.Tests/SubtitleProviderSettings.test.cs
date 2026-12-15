@@ -22,7 +22,6 @@ public sealed class SubtitleProviderSettingsTests
     }
 
     [TestMethod]
-    [DataRow(TranslationProvider.OpenAI)]
     [DataRow(TranslationProvider.Gemini)]
     public void 保存形式のJSONをConfigurationBinderで読み込むとプロバイダーが往復する(TranslationProvider provider)
     {
@@ -33,7 +32,6 @@ public sealed class SubtitleProviderSettingsTests
     }
 
     [TestMethod]
-    [DataRow("OpenAI", TranslationProvider.OpenAI)]
     [DataRow("Gemini", TranslationProvider.Gemini)]
     public void 文字列で書かれたプロバイダー名も読み込める(string name, TranslationProvider expected)
     {

@@ -72,9 +72,6 @@ public static class LoggerService
     private static string BuildLogDirectory(Environment.SpecialFolder root) =>
         Path.Combine(Environment.GetFolderPath(root), "RealTimeTranslator", "logs");
 
-    /// <summary>UIログ出力のコールバック</summary>
-    private static Action<string>? _uiLogCallback;
-
     /// <summary>
     /// 最小ログレベル（これ以上のレベルのログのみ出力）
     /// </summary>
@@ -192,29 +189,11 @@ public static class LoggerService
                 }
             });
         }
-        catch
-        {
-            // 失敗時は再試行を許す
-            Interlocked.Exchange(ref _initializing, 0);
-            throw;
-        }
         finally
         {
-            // 成功時も _initializing を 0 に戻す（Shutdown → Initialize の遷移で次回ガードが意図通り効くようにする）
+            // 成功・失敗のどちらでも _initializing を 0 に戻す（失敗時の再試行と、Shutdown → Initialize の遷移で次回ガードが効くようにする）
             Interlocked.Exchange(ref _initializing, 0);
         }
-    }
-
-    /// <summary>
-    /// UIログコールバックを設定する。ログメッセージがUIにも転送されるようになる。
-    /// </summary>
-    /// <param name="callback">ログメッセージを受け取るコールバック</param>
-    public static void SetUILogCallback(Action<string> callback)
-    {
-        _uiLogCallback = callback;
-
-        // 初期化がまだの場合は先に初期化
-        if (Volatile.Read(ref _isConfigured) == 0) Initialize();
     }
 
     /// <summary>
@@ -316,8 +295,6 @@ public static class LoggerService
                 _logger?.Info(message);
                 break;
         }
-
-        NotifyUI(message, level);
     }
 
     /// <summary>
@@ -346,7 +323,6 @@ public static class LoggerService
     {
         if (Volatile.Read(ref _isConfigured) == 0) Initialize();
         _logger?.Error(message, exception);
-        NotifyUI(message, LogLevel.Error);
     }
 
     /// <summary>
@@ -419,32 +395,5 @@ public static class LoggerService
             $"Processor Count: {Environment.ProcessorCount}"
         };
         LogLines([.. messages], LogLevel.Info);
-    }
-
-    /// <summary>
-    /// UIコールバックにログメッセージを通知する
-    /// </summary>
-    private static void NotifyUI(string message, LogLevel level)
-    {
-        var cb = _uiLogCallback;
-        if (cb == null) return;
-
-        var levelStr = level switch
-        {
-            LogLevel.Debug => "DEBUG",
-            LogLevel.Info => "INFO",
-            LogLevel.Warning => "WARN",
-            LogLevel.Error => "ERROR",
-            _ => "INFO"
-        };
-
-        try
-        {
-            cb($"[{levelStr}] {message}".TrimEnd());
-        }
-        catch
-        {
-            // UIコールバック内の例外は無視
-        }
     }
 }

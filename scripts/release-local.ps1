@@ -3,8 +3,6 @@
 # 署名は Sigilune (Certum SimplySign のクラウド鍵を signtool /dlib で使う CLI) で行う。
 # 通常のリリースは GitHub Actions の .github/workflows/release.yml (手動起動・Environment "release") が
 # 本スクリプトを実行する。ローカル実行も同じ手順で動き、検証や再開に使う。
-# (旧 CI リリース release.yml + velopack.yml は SimplySign Desktop 前提で廃止し、本スクリプトに置換済み。
-#  現在の release.yml は本スクリプトを呼ぶだけの新しいワークフロー。)
 #
 # 前提:
 #   - Sigilune を使えること (scripts/Sigilune.Common.ps1 参照)。
@@ -52,8 +50,7 @@ Set-StrictMode -Version Latest
 $releaseInitialTemp = $env:TEMP
 $releaseInitialTmp = $env:TMP
 
-# ---- 定数 (旧 CI 版 release.yml / velopack.yml と揃える) ----
-# Velopack (vpk) の最新安定版は NuGet から解決し、グローバルツールとして入れる。
+# ---- 定数 ----
 $Bucket = 'realtimetranslator-updates'
 $BaseUrl = 'https://rtt.kagayoi.com'
 $AccountId = '10901bfadbf1005164774a7350082985'
@@ -61,7 +58,7 @@ $SecretsPath = 'D:\Dev\Secret\secrets.json'
 # 署名者の CN。証明書の年次更新で thumbprint が変わっても同じ値で照合できる。
 $CertSubjectName = 'Open Source Developer Yuichiro Shinozaki'
 
-# WASAPI Process Loopback が必要なため win-x64 self-contained に固定 (CI build.yml と同一方針)
+# WASAPI Process Loopback が必要なため win-x64 self-contained に固定 (ci.yml と同一方針)
 $RuntimeMatrix = @{
     'win-x64' = @{ Channel = 'win-x64' }
 }
@@ -214,8 +211,8 @@ foreach ($projectName in @('RealTimeTranslator.Core', 'RealTimeTranslator.UI', '
     $project = Get-Item -LiteralPath (Join-Path $RepoRoot "src\$projectName\$projectName.csproj")
     $arguments = @('msbuild', $project.FullName, '-nologo', '-p:Configuration=Release', '-p:Platform=x64', '-getProperty:BaseOutputPath,OutputPath,BaseIntermediateOutputPath,IntermediateOutputPath,MSBuildProjectExtensionsPath')
     if (-not $UseLocalWrapper) { $arguments += "-p:DirectoryBuildPropsPath=$DirectoryBuildPropsPath" }
+    # 失敗時は Invoke-ReleaseDotnet 内で throw される。
     $properties = Invoke-ReleaseDotnet -ToolArguments $arguments
-    if ($LASTEXITCODE -ne 0) { throw "外部出力先の評価に失敗しました: $($project.Name)" }
     foreach ($property in (($properties -join "`n" | ConvertFrom-Json).Properties.PSObject.Properties)) {
         $output = Assert-ExternalPath $property.Value
         if (-not $output.StartsWith($WorkDir + '\', [StringComparison]::OrdinalIgnoreCase)) {
@@ -397,7 +394,7 @@ foreach ($f in $uploadFiles) {
 }
 Write-Host "✅ R2 アップロード完了: $uploaded ファイル"
 
-# ---- 2.5 固定 URL の Cloudflare キャッシュパージ ----
+# ---- 3. 固定 URL の Cloudflare キャッシュパージ ----
 Write-Host '== Cloudflare キャッシュパージ ==' -ForegroundColor Cyan
 $cfHeaders = @{ Authorization = "Bearer $($env:CLOUDFLARE_API_TOKEN)" }
 # バージョン付き成果物は不変なので除外し、固定 URL を全件パージする。
@@ -425,8 +422,9 @@ if ($fixedFiles.Count -gt 0) {
 
 # ---- 4. 旧バージョン nupkg のクリーンアップ (Aggressive 戦略) ----
 # ローカル packages の manifest (= 今アップロードしたものと同一) から keep set を作り、
-# R2 上の「.nupkg かつ manifest 外」だけを削除する。固定ファイル名 (Setup.exe /
-# Portable.zip / RELEASES* / assets.*.json / releases.*.json) は対象外なので安全。
+# R2 上の「manifest 外で、直近 2 バージョンに含まれないバージョン付きファイル」だけを削除する。
+# 固定ファイル名 (Setup.exe / Portable.zip / RELEASES* / assets.*.json / releases.*.json) は
+# バージョン文字列を含まないため対象外。
 Write-Host '== 旧 nupkg クリーンアップ ==' -ForegroundColor Cyan
 $keep = @{}
 $manifests = Get-ChildItem $PackagesDir -Filter 'releases.*.json'
@@ -496,7 +494,7 @@ if (-not $toDelete) {
     }
     Write-Host "  🧹 クリーンアップ: $deleted 削除 / $failed 失敗"
     # 全件失敗は token 権限等の異常なので fail (一部失敗は次回リリースで再試行される)
-    if ($failed -gt 0 -and $deleted -eq 0) { throw '旧 nupkg の削除がすべて失敗しました。API token の権限を確認してください。' }
+    if ($failed -gt 0 -and $deleted -eq 0) { throw '旧バージョン成果物の削除がすべて失敗しました。API token の権限を確認してください。' }
 }
 
 # ---- 5. API の受付成功確認後の清掃は Prunlet CLI で行う ----

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Reflection;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Media;
@@ -11,10 +10,10 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Options;
-using NAudio.CoreAudioApi;
 using RealTimeTranslator.Core.Interfaces;
 using RealTimeTranslator.Core.Models;
 using RealTimeTranslator.Core.Services;
+using RealTimeTranslator.UI.Services;
 
 namespace RealTimeTranslator.UI.ViewModels;
 
@@ -24,11 +23,6 @@ namespace RealTimeTranslator.UI.ViewModels;
 public partial class MainViewModel : ObservableObject, IDisposable
 {
     private bool _disposed;
-    private const int MaxLogLines = 1000;
-    // /opop M-002: RegexOptions.Compiled (JIT 実行時生成) を [GeneratedRegex] (ビルド時ソース生成) へ。
-    // 静的 IL を吐くため起動時の JIT パスを削減 + AOT (PublishReadyToRun=true) 互換。
-    [System.Text.RegularExpressions.GeneratedRegex(@"[\d.]+%?")]
-    private static partial System.Text.RegularExpressions.Regex NumericPattern();
 
     private readonly ITranslationPipelineService _pipelineService;
     private readonly IAudioCaptureService _audioCaptureService;
@@ -48,15 +42,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // 走行中セッションの再開要否を判定するための OpenAI 実効設定スナップショット。
     private string _lastActiveConfigSignature;
     private readonly IDisposable? _settingsChangeSubscription;
-    private readonly Queue<string> _logLines = new();
-    private readonly System.Threading.Lock _logLock = new();
-    // Log() の StringBuilder を field 化して再利用 (rere C2-008 対応)。
-    // 旧実装は毎呼び出しで `new StringBuilder(_logLines.Count * 80)` を確保 → MaxLogLines=1000 で
-    // 約 80KB chunk が LOH 境界ぎりに乗り、 partial 字幕の 30Hz 連発で MB/sec の Gen0 通過が発生していた。
-    // Clear() は capacity を保持するため、 1 回確保すれば以後 alloc 0 で同じ buffer を使い回せる。
-    private readonly StringBuilder _logBuilder = new(MaxLogLines * 80);
     private readonly System.Threading.Lock _cancellationLock = new();
-    private string? _lastLogMessage;
     private CancellationTokenSource? _processingCancellation;
     private int _unexpectedCaptureStopInFlight;
     // プレビューモニタが現在計測中のプロセス ID。 同一プロセス再選択時に無駄な Stop/Start を避けるため。
@@ -84,9 +70,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     public partial double TranslationLatency { get; set; }
-
-    [ObservableProperty]
-    public partial string LogText { get; set; } = string.Empty;
 
     /// <summary>
     /// OpenAI API キーが設定済みかどうか（空白のみは未設定扱い）。
@@ -228,6 +211,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private static string GetProviderDisplayName(TranslationProvider provider) =>
         provider == TranslationProvider.Gemini ? "Gemini" : "OpenAI";
 
+    /// <summary>選択中の字幕プロバイダーに合わせた「API キー未設定」の警告文言。</summary>
+    private static string BuildApiKeyMissingMessage(AppSettings settings) =>
+        $"{GetProviderDisplayName(settings.SubtitleProvider)} API キーが未設定です。";
+
+    /// <summary>ステータス表示の文字と色を組で設定する。</summary>
+    private void SetStatus(string text, IBrush brush)
+    {
+        StatusText = text;
+        StatusColor = brush;
+    }
+
     // 翻訳ログと表示には字幕セッションの翻訳先 (OpenAI・Gemini 共通値) を使う。
     private static string GetActiveOutputLanguage(AppSettings settings) =>
         settings.OpenAIRealtime.OutputLanguage ?? string.Empty;
@@ -277,7 +271,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _settings = optionsMonitor.CurrentValue;
         _lastActiveConfigSignature = GetActiveConfigSignature(_settings);
         IsApiKeyConfigured = ComputeApiKeyConfigured(_settings);
-        ApiKeyMissingMessage = $"{GetProviderDisplayName(_settings.SubtitleProvider)} API キーが未設定です。";
+        ApiKeyMissingMessage = BuildApiKeyMissingMessage(_settings);
 
         // 設定変更のイベントを購読。settings.json は DPAPI 暗号化済み API キーで保存されているため、
         // hot-reload された AppSettings も in-place で復号してから消費する。
@@ -295,7 +289,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             Dispatcher.UIThread.Post(() =>
             {
                 IsApiKeyConfigured = ComputeApiKeyConfigured(newSettings);
-                ApiKeyMissingMessage = $"{GetProviderDisplayName(newSettings.SubtitleProvider)} API キーが未設定です。";
+                ApiKeyMissingMessage = BuildApiKeyMissingMessage(newSettings);
             });
         });
 
@@ -354,9 +348,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // 起動クリティカルパス（コンストラクタ同期実行）から外して MainWindow 表示後に走らせる。
         Dispatcher.UIThread.Post(() =>
         {
+            // 初回の選択復元は RefreshProcesses の末尾で行われる (ここで重ねて呼ばない)。
             RefreshProcesses();
-            RestoreLastSelectedProcess();
-            Log("アプリケーションを起動しました");
+            LoggerService.LogInfo("アプリケーションを起動しました");
         }, DispatcherPriority.Background);
     }
 
@@ -373,22 +367,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _overlayViewModel.AddOrUpdateSubtitle(item);
         if (!item.IsFinal) return;
         // partial(delta) は OverlayWindow に既にリアルタイム反映されているので、
-        // UI Log タブには確定字幕 (done) のみ流す (rere C2-008 / C2-009 対応)。
-        // 旧実装は 30ms 周期の partial 全部を UI Log に流して 80KB chunk × 33Hz = MB/sec の Gen0 通過を発生させていた。
+        // ログと翻訳ログタブには確定字幕 (done) のみ流す。
         // /opop P2-MEM-F: ここで早期 return 済みのため、 RunOnUiThread 内の `if (item.IsFinal)` ガードは冗長で削除。
         RunOnUiThread(() =>
         {
             var text = item.TranslatedText;
             var outputLanguage = GetActiveOutputLanguage(_settings);
-            var logMessage = $"[確定] →{outputLanguage} {text}";
             // ⭐ rere P1 #2 / A3-001 / F-3 修正: PII 漏洩経路を抑制。
             // 翻訳テキスト全文をログファイル化すると、 Issue 添付時に視聴コンテンツのセリフ
             // や会議の機微発話が公開リポに残る経路がある。 Core 側 (TranslationPipelineService /
             // OpenAIRealtimeClient) と同じ 40 文字 truncate をここでも適用する。
-            // UI Log() (Logs タブ) はフル文字列のまま (画面表示のみで永続化されない)。
+            // 全文は翻訳ログタブ (TranslationLogViewModel) にだけ渡し、 通常のログには出さない。
             var truncated = text.Length <= 40 ? text : text[..40] + "...";
             LoggerService.LogInfo($"[確定] →{outputLanguage} {truncated}");
-            Log(logMessage);
 
             // 翻訳ログタブ用にフル文字列を永続化 (TSV にファイル追記 + ObservableCollection に追加)。
             // 確定字幕のみ。 partial は対象外 (1 セグメントの中間状態を残しても意味がない)。
@@ -509,9 +500,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             CancelAndClearProcessingCts();
 
             IsRunning = false;
-            StatusText = $"⏸️ 約{(int)e.SilenceDuration.TotalSeconds}秒間 speech 未検出のため自動停止しました";
-            StatusColor = Brushes.Gray;
-            Log("無音が続いたため自動停止しました。開始ボタンから再開できます。");
+            SetStatus($"⏸️ 約{(int)e.SilenceDuration.TotalSeconds}秒間 speech 未検出のため自動停止しました", Brushes.Gray);
+            LoggerService.LogInfo("無音が続いたため自動停止しました。開始ボタンから再開できます。");
         });
     }
 
@@ -522,7 +512,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         RunOnUiThread(() =>
         {
-            Log($"パイプラインエラー: {ex.Message}");
             LoggerService.LogException($"TranslationPipelineService Error: {ex.Message}", ex);
 
             // 2026-05-17 ゆろさんクォータ超過ログ対応:
@@ -553,13 +542,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>バナーの背景色 (API エラー=赤系 / お知らせ=オレンジ系)。</summary>
     [ObservableProperty]
-    public partial IBrush ErrorBannerBackground { get; set; } = new SolidColorBrush(Color.Parse("#33FFA500"));
+    public partial IBrush ErrorBannerBackground { get; set; } = NoticeBackground;
 
     /// <summary>バナーの枠線色。</summary>
     [ObservableProperty]
-    public partial IBrush ErrorBannerBorderBrush { get; set; } = new SolidColorBrush(Color.Parse("#FFFFA500"));
+    public partial IBrush ErrorBannerBorderBrush { get; set; } = NoticeBorder;
 
-    // バナーの色定義 (API エラー=赤 / お知らせ=オレンジ)。
+    // バナーの色定義 (API エラー=赤 / お知らせ=オレンジ)。 上のプロパティ初期値 (お知らせ色) からも参照する。
     private static readonly IBrush ApiErrorBackground = new SolidColorBrush(Color.Parse("#33FF4444"));
     private static readonly IBrush ApiErrorBorder = new SolidColorBrush(Color.Parse("#FFFF4444"));
     private static readonly IBrush NoticeBackground = new SolidColorBrush(Color.Parse("#33FFA500"));
@@ -608,7 +597,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         catch (Exception ex)
         {
             LoggerService.LogException("OnSettingsSaved: AudioCapture 設定適用エラー", ex);
-            Log($"音声キャプチャ設定の反映に失敗: {ex.GetType().Name}: {ex.Message}");
             // 翻訳本体は止まっていない可能性が高いので StatusColor は変えない
         }
 
@@ -619,7 +607,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         catch (Exception ex)
         {
             LoggerService.LogException("OnSettingsSaved: Update 設定適用エラー", ex);
-            Log($"更新設定の反映に失敗: {ex.GetType().Name}: {ex.Message}");
             // 翻訳本体は止まっていない可能性が高いので StatusColor は変えない
         }
 
@@ -641,21 +628,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (apiSettingsChanged && IsRunning)
             {
                 await StopAsync();
-                StatusText = "API設定変更のため停止しました。再開時に新しい設定が反映されます。";
-                StatusColor = Brushes.Orange;
-                Log($"API設定変更を検知したため停止しました。再開時に新しい設定が反映されます。翻訳先: {newOutputLang}");
+                SetStatus("API設定変更のため停止しました。再開時に新しい設定が反映されます。", Brushes.Orange);
+                LoggerService.LogInfo($"API設定変更を検知したため停止しました。再開時に新しい設定が反映されます。翻訳先: {newOutputLang}");
                 return;
             }
 
-            Log($"設定変更を反映しました。翻訳先: {newOutputLang}");
+            LoggerService.LogInfo($"設定変更を反映しました。翻訳先: {newOutputLang}");
         }
         catch (Exception ex)
         {
             // パイプライン停止失敗等の致命系のみ StatusColor=Red。
             LoggerService.LogException("OnSettingsSaved: パイプライン停止/状態反映エラー", ex);
-            Log($"設定変更によるパイプライン停止中にエラー: {ex.GetType().Name}: {ex.Message}");
-            StatusText = "設定変更時のパイプライン操作でエラーが発生しました";
-            StatusColor = Brushes.Red;
+            SetStatus("設定変更時のパイプライン操作でエラーが発生しました", Brushes.Red);
         }
     }
 
@@ -663,14 +647,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         RunOnUiThread(() =>
         {
-            Log($"更新: {e.Message}");
-            // バージョンタブの「更新の確認」結果表示にもメッセージを流す。
-            // 既存の Log（ログタブ）はそのまま、バージョンタブのテキストブロックに UpdateStatusText が出る。
+            LoggerService.LogInfo($"更新: {e.Message}");
+            // バージョンタブの「更新の確認」結果表示にもメッセージを流す (テキストブロックに UpdateStatusText が出る)。
             UpdateStatusText = e.Message;
             if (!IsRunning && e.Status == UpdateStatus.Failed)
             {
-                StatusText = "更新エラー";
-                StatusColor = Brushes.Red;
+                SetStatus("更新エラー", Brushes.Red);
             }
         });
     }
@@ -775,142 +757,27 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// プロセスの MainModule から ProductName / FileDescription を best-effort で取得する。
-    /// SYSTEM 権限プロセス・別 bitness プロセスでは MainModule 自体が読めず Win32Exception になるので静かに空文字を返す。
-    /// </summary>
-    private static string TryGetProductName(Process p)
-    {
-        try
-        {
-            // MainModule アクセスで Win32Exception (権限不足 / x86⇄x64 mismatch) が出やすい。
-            // FileVersionInfo.GetVersionInfo に直接ファイルパスを渡しても同じ例外経路。
-            var module = p.MainModule;
-            if (module == null) return string.Empty;
-            var fileName = module.FileName;
-            if (string.IsNullOrWhiteSpace(fileName)) return string.Empty;
-            var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(fileName);
-            // ProductName を優先、 取れなければ FileDescription、 どちらも無ければ空文字 (Name にフォールバック)。
-            if (!string.IsNullOrWhiteSpace(info.ProductName)) return info.ProductName.Trim();
-            if (!string.IsNullOrWhiteSpace(info.FileDescription)) return info.FileDescription.Trim();
-            return string.Empty;
-        }
-        catch
-        {
-            // SYSTEM / Protected / 別 bitness → 静かに諦める。 表示は ProcessName にフォールバック。
-            return string.Empty;
-        }
-    }
-
-    /// <summary>
-    /// プロセス一覧を更新する
+    /// プロセス一覧を更新する。
+    /// Processes / SelectedProcess を更新するため UI スレッドから呼ぶこと
+    /// (呼び出し元は RefreshProcessesCommand と、コンストラクタの Dispatcher.UIThread.Post のみ)。
+    /// OS からの読み取りと絞り込み・並べ替えは <see cref="ProcessEnumerator"/> が担当する。
     /// </summary>
     [RelayCommand]
     private void RefreshProcesses()
     {
-        var activeProcessIds = GetActiveAudioProcessIds();
-        var currentProcessId = Environment.ProcessId;
-        IEnumerable<ProcessInfo> processes;
+        Dispatcher.UIThread.VerifyAccess();
 
-        LoggerService.LogInfo($"RefreshProcesses: オーディオセッションを持つプロセスID = {activeProcessIds.Count}個");
+        var processes = ProcessEnumerator.Enumerate(Environment.ProcessId);
 
-        if (activeProcessIds.Count > 0)
+        Processes.Clear();
+        foreach (var process in processes)
         {
-            // 旧実装は「セッションを持つプロセス名」で同名プロセスも一覧に出していたが、
-            // Chrome の数十個の子プロセス・RtkAudUService64 等のシステム常駐サービスまで全部表示される問題があった。
-            // Process Loopback は「セッション所有者の PID」を指定すれば子プロセスの音声も含めて取れるため、
-            // 実際にオーディオセッションを持っているプロセスだけに絞る。
-            var allRawProcesses = Process.GetProcesses();
-            try
-            {
-                var allProcesses = allRawProcesses
-                    .Where(p => p.Id != currentProcessId && activeProcessIds.Contains(p.Id))
-                    .OrderBy(p => p.ProcessName)
-                    .ThenBy(p => p.Id)
-                    .ToList();
-
-                LoggerService.LogInfo($"RefreshProcesses: オーディオセッションを持つプロセス {allProcesses.Count} 個を特定（自分自身を除外）");
-
-                var processList = new List<ProcessInfo>();
-
-                foreach (var p in allProcesses)
-                {
-                    try
-                    {
-                        // 旧実装は MainWindowTitle が空のとき ProcessName を Title に詰めていたが、
-                        // 新 ProcessInfo.DisplayName は Title 空でも ProductName/Name で組み立てるので
-                        // ここでは生の MainWindowTitle (空文字許容) を保存する。
-                        var title = p.MainWindowTitle ?? string.Empty;
-                        var name = p.ProcessName;
-                        // FileVersionInfo.ProductName / FileDescription を試行 (例: "Google Chrome", "Discord")。
-                        // SYSTEM 権限プロセスや x64/x86 mix で取れないケースがあるので失敗は無視。
-                        var productName = TryGetProductName(p);
-
-                        processList.Add(new ProcessInfo
-                        {
-                            Id = p.Id,
-                            Name = name,
-                            ProductName = productName,
-                            Title = title
-                        });
-                        // per-process は Debug に降格 (rere F-008 対応)。 ボタン連打時のログ爆発 / ローテで重要ログが流れる経路を抑止。
-                        LoggerService.LogDebug($"RefreshProcesses: プロセス追加 - {name} / Product='{productName}' (PID: {p.Id}, Title: '{title}')");
-                    }
-                    catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
-                    {
-                        LoggerService.LogError($"RefreshProcesses: プロセス情報取得エラー (PID: {p.Id}): {ex.Message}");
-                    }
-                }
-
-                processes = processList;
-            }
-            finally
-            {
-                foreach (var p in allRawProcesses)
-                    p.Dispose();
-            }
+            Processes.Add(process);
         }
-        else
-        {
-            LoggerService.LogInfo("RefreshProcesses: オーディオセッションを持つプロセスがないため、フォールバック処理を実行（メインウィンドウを持つプロセスを表示）");
-            var fallbackRawProcesses = Process.GetProcesses();
-            try
-            {
-                var fallbackProcesses = fallbackRawProcesses
-                    .Where(p => p.MainWindowHandle != IntPtr.Zero && !string.IsNullOrWhiteSpace(p.MainWindowTitle) && p.Id != currentProcessId)
-                    .OrderBy(p => p.ProcessName)
-                    .ThenBy(p => p.Id)
-                    .ToList();
-
-                LoggerService.LogInfo($"RefreshProcesses: フォールバック処理で{fallbackProcesses.Count}個のプロセスを検出");
-
-                // Select を即時評価して ProcessInfo リストを確定させる（Process の Dispose 前にプロパティを読み取る）
-                processes = fallbackProcesses.Select(p => new ProcessInfo
-                {
-                    Id = p.Id,
-                    Name = p.ProcessName,
-                    ProductName = TryGetProductName(p),
-                    Title = p.MainWindowTitle ?? string.Empty
-                }).ToList();
-            }
-            finally
-            {
-                foreach (var p in fallbackRawProcesses)
-                    p.Dispose();
-            }
-        }
-
-        Dispatcher.UIThread.Invoke(() =>
-        {
-            Processes.Clear();
-            foreach (var process in processes)
-            {
-                Processes.Add(process);
-            }
-            RestoreLastSelectedProcess();
-        });
+        // 起動時の初回復元もここで行う (コンストラクタ側からは呼ばない)。
+        RestoreLastSelectedProcess();
 
         LoggerService.LogInfo($"RefreshProcesses: プロセス一覧を更新しました（{Processes.Count}件）");
-        Log($"プロセス一覧を更新しました（{Processes.Count}件）");
     }
 
     /// <summary>
@@ -932,8 +799,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 _processingCancellation = new CancellationTokenSource();
             }
             IsRunning = true;
-            StatusText = "起動中...";
-            StatusColor = Brushes.Orange;
+            SetStatus("起動中...", Brushes.Orange);
 
             // 翻訳ログ用のセッション ID を発行 (短縮 Guid 8 文字)。
             // 翻訳ログタブで「どのキャプチャセッションの翻訳か」を判別できるようにするため。
@@ -949,14 +815,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(CumulativeStatsText));
             OnPropertyChanged(nameof(CumulativeStatsToolTip));
 
-            Log($"翻訳開始（{GetProviderDisplayName(_statsProvider)}、 翻訳先: {GetActiveOutputLanguage(_settings)}）");
+            LoggerService.LogInfo($"翻訳開始（{GetProviderDisplayName(_statsProvider)}、 翻訳先: {GetActiveOutputLanguage(_settings)}）");
 
             await _pipelineService.StartAsync(_processingCancellation.Token);
 
-            StatusText = "音声の再生を待機中...";
-            StatusColor = Brushes.Orange;
+            SetStatus("音声の再生を待機中...", Brushes.Orange);
             var selectedPid = SelectedProcess.Id;
-            Log($"'{SelectedProcess.DisplayName}' (PID: {selectedPid}) の音声再生を待機しています...");
             LoggerService.LogInfo($"[キャプチャ開始] 表示PID={selectedPid}, Name={SelectedProcess.Name}, DisplayName={SelectedProcess.DisplayName}");
             LoggerService.LogDebug($"StartAsync: Starting audio capture for process: {SelectedProcess.Name} (PID: {selectedPid}, Title: {SelectedProcess.Title})");
             var captureStarted = await _audioCaptureService.StartCaptureWithRetryAsync(
@@ -967,36 +831,27 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 await _pipelineService.StopAsync();
                 IsRunning = false;
-                StatusText = "停止中";
-                StatusColor = Brushes.Gray;
-                Log("音声キャプチャがキャンセルされました。");
+                SetStatus("停止中", Brushes.Gray);
+                LoggerService.LogInfo("音声キャプチャがキャンセルされました。");
                 return;
             }
 
-            StatusText = "実行中";
-            StatusColor = Brushes.Green;
-            Log($"'{SelectedProcess.DisplayName}' の音声キャプチャを開始しました");
+            SetStatus("実行中", Brushes.Green);
+            LoggerService.LogInfo($"'{SelectedProcess.DisplayName}' の音声キャプチャを開始しました");
         }
         catch (Exception ex)
         {
-            CancelAndClearProcessingCts();
-            try
-            {
-                // pipeline 開始後に WASAPI キャプチャ開始が例外になった場合も接続を残さない。
-                await _pipelineService.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            }
-            catch (Exception cleanupEx)
-            {
-                LoggerService.LogWarning($"StartAsync: 起動失敗後のパイプライン停止にも失敗: {cleanupEx.Message}");
-            }
+            // pipeline 開始後に WASAPI キャプチャ開始が例外になった場合も接続を残さない。
+            // 起動失敗時は字幕をクリアしない (clearSubtitles: false)。
+            await CancelAndStopPipelineAsync(
+                "StartAsync: 起動失敗後のパイプライン停止が 10 秒を超過しました。",
+                "StartAsync: 起動失敗後のパイプライン停止にも失敗しました。",
+                clearSubtitles: false);
             IsRunning = false;
-            StatusText = "エラー";
-            StatusColor = Brushes.Red;
-            Log($"エラー: {ex.GetType().Name}: {ex.Message}");
+            SetStatus("エラー", Brushes.Red);
             LoggerService.LogException($"StartAsync Error: {ex.GetType().FullName}: {ex.Message}", ex);
             if (ex.InnerException != null)
             {
-                Log($"内部エラー: {ex.InnerException.GetType().Name}: {ex.InnerException.Message}");
                 LoggerService.LogException($"InnerException: {ex.InnerException.GetType().FullName}: {ex.InnerException.Message}", ex.InnerException);
             }
         }
@@ -1007,6 +862,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     [RelayCommand]
     private async Task StopAsync()
+    {
+        await CancelAndStopPipelineAsync(
+            "StopAsync: pipelineService.StopAsync が 10 秒を超えたため UI を先に進めます（後始末はバックグラウンド継続）",
+            "StopAsync: pipelineService.StopAsync で例外が発生しました。",
+            clearSubtitles: true);
+
+        IsRunning = false;
+        SetStatus("停止中", Brushes.Gray);
+        LoggerService.LogInfo("音声キャプチャを停止しました");
+    }
+
+    /// <summary>
+    /// 処理用 CTS を取り消し、 パイプライン停止を外側 10 秒で打ち切って待つ共通手順 (停止・起動失敗・予期しない停止で共用)。
+    /// 呼び出し元は UI スレッドで再開する (ConfigureAwait(true)) ので、 戻った後の UI プロパティ更新はそのまま行える。
+    /// <paramref name="clearSubtitles"/> が true のときは字幕もクリアする (起動失敗時は false)。
+    /// </summary>
+    private async Task CancelAndStopPipelineAsync(string timeoutLogMessage, string failureLogMessage, bool clearSubtitles)
     {
         // スレッドセーフにCancellationTokenSourceをクリーンアップ
         CancelAndClearProcessingCts();
@@ -1024,69 +896,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (TimeoutException)
         {
-            LoggerService.LogWarning("StopAsync: pipelineService.StopAsync が 10 秒を超えたため UI を先に進めます（後始末はバックグラウンド継続）");
+            LoggerService.LogWarning(timeoutLogMessage);
         }
         catch (Exception ex)
         {
-            LoggerService.LogError($"StopAsync: pipelineService.StopAsync で例外: {ex}");
+            LoggerService.LogException(failureLogMessage, ex);
         }
 
-        _overlayViewModel.ClearSubtitles();
-
-        IsRunning = false;
-        StatusText = "停止中";
-        StatusColor = Brushes.Gray;
-        Log("音声キャプチャを停止しました");
-    }
-
-    private void Log(string message, bool suppressDuplicate = false)
-    {
-        if (suppressDuplicate)
+        if (clearSubtitles)
         {
-            var baseMessage = ExtractBaseMessage(message);
-            var lastBaseMessage = _lastLogMessage != null ? ExtractBaseMessage(_lastLogMessage) : null;
-
-            if (baseMessage == lastBaseMessage)
-            {
-                return;
-            }
+            _overlayViewModel.ClearSubtitles();
         }
-
-        _lastLogMessage = message;
-
-        var timestamp = DateTime.Now.ToString("HH:mm:ss");
-        var logLine = $"[{timestamp}] {message}";
-
-        // LogText を `+=` で組み立てると、1000 行に達するまで毎回 string 全体を再構築して
-        // 累計で O(N²) のヒープを通過する。常に Queue から StringBuilder で組み立てて
-        // 1 呼び出しを O(N)（N = 現在の行数, 上限 MaxLogLines）に抑える。
-        // さらに rere C2-008 対応で StringBuilder は field 化 + Clear() で再利用 → 1 回確保で alloc 0。
-        string newText;
-        lock (_logLock)
-        {
-            _logLines.Enqueue(logLine);
-            while (_logLines.Count > MaxLogLines)
-            {
-                _logLines.Dequeue();
-            }
-            _logBuilder.Clear();
-            foreach (var line in _logLines)
-            {
-                _logBuilder.AppendLine(line);
-            }
-            newText = _logBuilder.ToString();
-        }
-        LogText = newText;
     }
-
-    /// <summary>
-    /// メッセージから数値・パーセント部分を除去してベース部分を抽出
-    /// </summary>
-    private static string ExtractBaseMessage(string message)
-    {
-        return NumericPattern().Replace(message, "").Trim();
-    }
-
 
     private void OnCaptureStatusChanged(object? sender, CaptureStatusEventArgs e)
     {
@@ -1094,9 +915,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             if (e.Error is not null)
             {
-                StatusText = e.Message;
-                StatusColor = Brushes.Red;
-                Log(e.Message);
+                SetStatus(e.Message, Brushes.Red);
+                LoggerService.LogWarning(e.Message);
 
                 // isWaiting=false は開始成功/キャンセルにも使われるため停止条件にはできない。
                 // AudioCaptureService が明示した予期しない停止だけを 1 回処理し、接続と処理タスクを残さない。
@@ -1107,10 +927,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
             if (e.IsWaiting)
             {
-                StatusText = e.Message;
-                StatusColor = Brushes.Orange;
+                // 待機中の通知は約 1 秒ごとに繰り返し来る (経過秒・試行回数だけが変わる) のでステータス表示だけにし、
+                // ファイルログへは流さない。
+                SetStatus(e.Message, Brushes.Orange);
+                return;
             }
-            Log(e.Message, suppressDuplicate: e.IsWaiting);
+            LoggerService.LogInfo(e.Message);
         });
     }
 
@@ -1118,28 +940,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         try
         {
-            CancelAndClearProcessingCts();
+            await CancelAndStopPipelineAsync(
+                "予期しないキャプチャ停止後のパイプライン停止が 10 秒を超過しました。",
+                "予期しないキャプチャ停止後のパイプライン停止に失敗しました。",
+                clearSubtitles: true);
 
-            try
-            {
-                await _pipelineService.StopAsync()
-                    .WaitAsync(TimeSpan.FromSeconds(10))
-                    .ConfigureAwait(true);
-            }
-            catch (TimeoutException)
-            {
-                LoggerService.LogWarning("予期しないキャプチャ停止後のパイプライン停止が 10 秒を超過しました。");
-            }
-            catch (Exception ex)
-            {
-                LoggerService.LogException("予期しないキャプチャ停止後のパイプライン停止に失敗しました。", ex);
-            }
-
-            _overlayViewModel.ClearSubtitles();
             IsRunning = false;
             // StopAsync の StatsUpdated が「停止」で上書きしても、利用者が原因を確認できる表示を最後に残す。
-            StatusText = message;
-            StatusColor = Brushes.Red;
+            SetStatus(message, Brushes.Red);
         }
         finally
         {
@@ -1167,57 +975,55 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(_settings.LastSelectedProcessName))
+        // 保存元は SettingsViewModel の _settings (hot reload で差し替わる MainViewModel._settings ではない)。
+        var (savedName, savedId) = _settingsViewModel.GetSavedSelectedProcess();
+
+        // 復元先の決定は純粋関数に切り出している。
+        // 欠陥修正: PID が一致したら「すでに選択中と同じ」でも確定して抜ける。
+        // 以前は PID の分岐を抜けて名前一致へ落ち、同名で PID が小さい別プロセスへ選び直していた。
+        var target = ProcessEnumerator.ResolveRestoreTarget(Processes, SelectedProcess, savedName, savedId, out var reason);
+        if (target == null || ReferenceEquals(target, SelectedProcess))
         {
-            SelectFirstProcessIfNeeded();
             return;
         }
 
-        // プロセスIDが保存されていれば、同名が複数ある場合でも正しいプロセス（音声を出している方）を復元する
-        if (_settings.LastSelectedProcessId > 0)
+        // 保存名に一致するものが無いときの先頭の既定選択は、保存値を書き換えない。
+        // (ゲームより先に起動した場合に、保存していたゲームが先頭プロセスで上書きされるのを防ぐ)
+        _suppressSelectedProcessSave = reason == ProcessRestoreReason.First;
+        try
         {
-            var matchById = Processes.FirstOrDefault(p => p.Id == _settings.LastSelectedProcessId);
-            if (matchById != null && !Equals(SelectedProcess, matchById))
-            {
-                SelectedProcess = matchById;
-                Log($"前回選択したプロセス '{matchById.DisplayName}' を復元しました（PID 一致）");
-                return;
-            }
+            SelectedProcess = target;
+        }
+        finally
+        {
+            _suppressSelectedProcessSave = false;
         }
 
-        var matchByName = Processes.FirstOrDefault(p =>
-            p.Name.Equals(_settings.LastSelectedProcessName, StringComparison.OrdinalIgnoreCase));
-        if (matchByName != null && !Equals(SelectedProcess, matchByName))
+        switch (reason)
         {
-            SelectedProcess = matchByName;
-            Log($"前回選択したプロセス '{matchByName.DisplayName}' を復元しました");
-            return;
+            case ProcessRestoreReason.ById:
+                LoggerService.LogInfo($"前回選択したプロセス '{target.DisplayName}' を復元しました（PID 一致）");
+                break;
+            case ProcessRestoreReason.ByName:
+                LoggerService.LogInfo($"前回選択したプロセス '{target.DisplayName}' を復元しました");
+                break;
+            case ProcessRestoreReason.First:
+                LoggerService.LogInfo($"最初のプロセス '{target.DisplayName}' を既定選択しました");
+                break;
         }
-
-        SelectFirstProcessIfNeeded();
     }
 
-    private void SelectFirstProcessIfNeeded()
-    {
-        if (SelectedProcess != null || Processes.Count == 0)
-        {
-            return;
-        }
-
-        SelectedProcess = Processes[0];
-        Log($"最初のプロセス '{SelectedProcess.DisplayName}' を既定選択しました");
-    }
+    // 保存は SettingsViewModel 経由 (autosave と同じ保存元) に一本化する。 値が変わったときだけ書かれる。
+    private bool _suppressSelectedProcessSave;
 
     private void SaveLastSelectedProcess(ProcessInfo? process)
     {
-        if (process == null)
+        if (process == null || _suppressSelectedProcessSave)
         {
             return;
         }
 
-        _settings.LastSelectedProcessName = process.Name;
-        _settings.LastSelectedProcessId = process.Id;
-        Log($"選択プロセス '{process.DisplayName}' を設定に保存しました");
+        _settingsViewModel.SaveLastSelectedProcess(process.Name, process.Id);
     }
 
     // ───── メインウィンドウサイズの保存 / 復元 (v1.0.41) ─────
@@ -1230,114 +1036,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>ウィンドウサイズ変更を保存 (MainWindow のリサイズから呼ばれる)。 SettingsViewModel に委譲。</summary>
     public void SaveWindowSize(double width, double height) => _settingsViewModel.SaveWindowSize(width, height);
-
-    /// <summary>
-    /// 現在オーディオセッションを持つプロセスのIDを取得
-    /// </summary>
-    private static HashSet<int> GetActiveAudioProcessIds()
-    {
-        var processIds = new HashSet<int>();
-        try
-        {
-            LoggerService.LogInfo("オーディオセッション列挙を開始");
-            using var enumerator = new MMDeviceEnumerator();
-
-            var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
-            LoggerService.LogInfo($"アクティブなオーディオデバイス数: {devices.Count}");
-
-            var deviceIndex = 0;
-            foreach (var device in devices)
-            {
-                try
-                {
-                    LoggerService.LogInfo($"デバイス[{deviceIndex}]: {device.FriendlyName} (ID: {device.ID})");
-
-                    var sessionManager = device.AudioSessionManager;
-                    var sessions = sessionManager.Sessions;
-                    LoggerService.LogInfo($"デバイス[{deviceIndex}] オーディオセッション総数: {sessions.Count}");
-
-                    for (var i = 0; i < sessions.Count; i++)
-                    {
-                        var session = sessions[i];
-                        try
-                        {
-                            var stateValue = (int)session.State;
-                            LoggerService.LogInfo($"デバイス[{deviceIndex}] セッション[{i}]: State={stateValue} (0=Inactive, 1=Active, 2=Expired)");
-
-                            if (stateValue != 2)
-                            {
-                                uint processId = 0;
-
-                                try
-                                {
-                                    processId = session.GetProcessID;
-                                    LoggerService.LogInfo($"デバイス[{deviceIndex}] セッション[{i}]: ProcessID={processId}を取得");
-                                }
-                                catch (InvalidOperationException ex)
-                                {
-                                    LoggerService.LogWarning($"デバイス[{deviceIndex}] セッション[{i}]: ProcessIDの取得失敗（IAudioSessionControl2未サポート）: {ex.Message}");
-                                }
-                                catch (System.Runtime.InteropServices.COMException ex)
-                                {
-                                    LoggerService.LogWarning($"デバイス[{deviceIndex}] セッション[{i}]: ProcessIDの取得失敗（COMエラー）: HResult=0x{ex.HResult:X}, Message={ex.Message}");
-                                }
-                                catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
-                                {
-                                    LoggerService.LogWarning($"デバイス[{deviceIndex}] セッション[{i}]: ProcessIDの取得失敗: {ex.GetType().Name}: {ex.Message}");
-                                }
-
-                                if (processId > 0)
-                                {
-                                    var stateName = stateValue switch
-                                    {
-                                        0 => "Inactive",
-                                        1 => "Active",
-                                        _ => "Unknown"
-                                    };
-
-                                    if (processIds.Add((int)processId))
-                                    {
-                                        LoggerService.LogInfo($"デバイス[{deviceIndex}] セッション[{i}]: ProcessID={processId} (State={stateName}, Device={device.FriendlyName}) を検出");
-                                    }
-                                    else
-                                    {
-                                        LoggerService.LogInfo($"デバイス[{deviceIndex}] セッション[{i}]: ProcessID={processId} (State={stateName}) は既に検出済み");
-                                    }
-                                }
-                                else
-                                {
-                                    LoggerService.LogWarning($"デバイス[{deviceIndex}] セッション[{i}]: ProcessIDが取得できませんでした（State={stateValue}）");
-                                }
-                            }
-                            else
-                            {
-                                LoggerService.LogInfo($"デバイス[{deviceIndex}] セッション[{i}]: Expired状態のため除外");
-                            }
-                        }
-                        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
-                        {
-                            LoggerService.LogError($"デバイス[{deviceIndex}] セッション[{i}]の情報取得に失敗: {ex.GetType().Name}: {ex.Message}");
-                        }
-                    }
-
-                    deviceIndex++;
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
-                {
-                    LoggerService.LogError($"デバイス[{deviceIndex}]の処理に失敗: {ex.GetType().Name}: {ex.Message}");
-                    deviceIndex++;
-                }
-            }
-
-            LoggerService.LogInfo($"オーディオセッションを持つプロセスを{processIds.Count}個検出: [{string.Join(", ", processIds)}]");
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
-        {
-            LoggerService.LogError($"オーディオセッション列挙に失敗: {ex.GetType().Name}: {ex.Message}\nStackTrace: {ex.StackTrace}");
-        }
-
-        return processIds;
-    }
 
     /// <summary>
     /// MainViewModel のディスポーズ

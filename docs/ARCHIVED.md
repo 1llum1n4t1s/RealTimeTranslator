@@ -1,6 +1,6 @@
-# 📦 ARCHIVED — このディレクトリの内容は旧アーキ時代の設計書です
+# 📦 ARCHIVED — 下記の旧設計書は旧アーキ時代のものです
 
-このディレクトリ (`docs/`) に含まれる以下のファイルは、**OpenAI Realtime API 移行（コミット 5de5297）以前**の旧アーキテクチャ（Silero VAD + Whisper.net + LlamaSharp によるローカル完結型）を前提に書かれています。**現在の実装とは整合しません**。
+このディレクトリ (`docs/`) のうち、以下のファイルだけが、**OpenAI Realtime API 移行（コミット 5de5297）以前**の旧アーキテクチャ（Silero VAD + Whisper.net + LlamaSharp によるローカル完結型）を前提に書かれています。**現在の実装とは整合しません**。
 
 ## 対象ファイル
 
@@ -10,7 +10,7 @@
 - `project_structure.md`
 - `setup_guide.md`
 
-`release_guide.md`（Velopack + Cloudflare R2 の公開手順）、`naudio_replacement_candidates.md`（NAudio 4.x の利用状況）、`process_loopback_thread_investigation.md`（Process Loopback のスレッド要件）は現行実装に合わせた文書のため、この一覧の対象外です。
+同じディレクトリの `release_guide.md`（Velopack + Cloudflare R2 の公開手順）、`naudio_replacement_candidates.md`（NAudio 4.x の利用状況）、`process_loopback_thread_investigation.md`（Process Loopback のスレッド要件）、`rollback_runbook.md`（配信の巻き戻し手順）は現行実装に合わせた文書のため、この一覧の対象外です。
 
 ## 参照時の注意
 

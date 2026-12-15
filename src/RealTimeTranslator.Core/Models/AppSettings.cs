@@ -25,6 +25,13 @@ public class AppSettings
     // 0 = 未保存 (初回起動 or 旧 settings.json) → MainWindow.axaml の既定 (750x800) を使う。
     public double WindowWidth { get; set; }
     public double WindowHeight { get; set; }
+
+    /// <summary>
+    /// 全プロパティを浅くコピーした複製を返す。入れ子の設定オブジェクトは元と共有するので、
+    /// 保存時に差し替えが必要なもの（API キーを持つ設定など）は呼び出し側で置き換える。
+    /// プロパティの追加でコピー漏れが起きないよう、手書きのコピーを避けるために使う。
+    /// </summary>
+    internal AppSettings ShallowClone() => (AppSettings)MemberwiseClone();
 }
 
 /// <summary>
@@ -203,7 +210,7 @@ public class AudioCaptureSettings
     // ────────── デバッグ録音 ──────────
 
     /// <summary>
-    /// OpenAI に送信される PCM16 (24kHz / Mono) を %APPDATA%/RealTimeTranslator/debug/ に
+    /// セッション開始時の送信レート (OpenAI 24 kHz / Gemini 16 kHz) の PCM16 (Mono) を %APPDATA%/RealTimeTranslator/debug/ に
     /// WAV ファイルとして保存する (default: false)。 VAD ゲート通過後・サイレンス padding 含めて
     /// 実送信と完全一致するバイト列を記録する。 セッションごとに 1 ファイル
     /// (SentAudio_yyyyMMdd_HHmmss_{sessionId}.wav)。 token / 容量を消費するので恒常 ON は推奨しない。
@@ -400,7 +407,3 @@ public sealed record GeminiLiveConnectionOptions(
         return true;
     }
 }
-
-// GameProfile / GameProfiles は旧 Whisper+LLM ローカル翻訳時代の設定。
-// OpenAI Realtime API 移行（コミット 5de5297）で適用処理が消えたため削除。
-// 必要なら将来 OpenAI Realtime API の `instructions` フィールドにマップして復活させる。

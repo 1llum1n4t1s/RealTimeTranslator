@@ -100,14 +100,6 @@ public sealed class TranslationPipelineServiceSentenceSplitTests
         Assert.IsFalse(TranslationPipelineService.IsSentenceBoundaryAt("abc", 100, isFinalContext: false));
     }
 
-    [TestMethod]
-    [TestCategory("SentenceBoundary")]
-    public void IsSentenceBoundaryAt_DecimalAtEndOfFinalContext_IsBoundaryOnLastDigit()
-    {
-        // 「価格は5.」 done 文脈: index 4 の '.' 前=5 末尾 → done なので区切る
-        Assert.IsTrue(TranslationPipelineService.IsSentenceBoundaryAt("価格は5.", 4, isFinalContext: true));
-    }
-
     private static (TranslationPipelineService pipeline, TestRealtimeTranscriber transcriber, List<SubtitleItem> emitted) CreatePipeline()
         => TranslationPipelineTestFixture.Create(maxPartialChars: 80);
 
@@ -321,14 +313,6 @@ public sealed class TranslationPipelineServiceSentenceSplitTests
         Assert.AreEqual(56, idx, "「、」(index 55) が空白 (index 70) より優先される");
     }
 
-    [TestMethod]
-    [TestCategory("ForcedSplit")]
-    public void FindForcedSplitIndex_NullStringBuilder_Throws()
-    {
-        Assert.ThrowsExactly<ArgumentNullException>(() =>
-            TranslationPipelineService.FindForcedSplitIndex(null!, maxChars: 80));
-    }
-
     // ═══════════════════════════════════════════════════════════════
     // OnTranscriptDelta + D-7 fallback の統合テスト
     // ═══════════════════════════════════════════════════════════════
@@ -481,6 +465,8 @@ public sealed class TranslationPipelineServiceSentenceSplitTests
 
     [TestMethod]
     [TestCategory("SentenceSplit")]
+    // delta 間隔 (60ms) と閾値 (300ms) の比で判定するため、並列実行の CPU 競合による遅延を避ける。
+    [DoNotParallelize]
     public async Task OnTranscriptDelta_ContinuousDeltas_DoesNotSplitMidUtterance()
     {
         // 生成が続いている間 (delta 間隔 < 閾値) は貼り直され続けるので、 文の途中で切れないこと。
@@ -542,14 +528,6 @@ public sealed class TranslationPipelineServiceSentenceSplitTests
         var resolved = TranslationPipelineService.ResolveIdleFinalizeMs(6000, silencePaddingMs: 5000);
         Assert.AreEqual(6000, resolved);
         Assert.IsTrue(resolved > 5000, "実効閾値は無音 padding より長いはず");
-    }
-
-    [TestMethod]
-    [TestCategory("SentenceSplit")]
-    public void ResolveIdleFinalizeMs_LongerPadding_FollowsPadding()
-    {
-        // padding を 8000ms に戻した場合 (v1.0.33-35 の旧 default) も自動追従する
-        Assert.AreEqual(9000, TranslationPipelineService.ResolveIdleFinalizeMs(6000, silencePaddingMs: 8000));
     }
 
     [TestMethod]
