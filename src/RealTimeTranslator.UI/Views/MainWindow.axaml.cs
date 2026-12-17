@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        AcrylicFallbackHelper.Attach(this);
     }
 
     private MainViewModel? _viewModel;
@@ -42,6 +43,7 @@ public partial class MainWindow : Window
     public MainWindow(MainViewModel viewModel)
     {
         InitializeComponent();
+        AcrylicFallbackHelper.Attach(this);
         DataContext = viewModel;
         _viewModel = viewModel;
 

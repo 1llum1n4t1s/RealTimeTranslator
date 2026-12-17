@@ -434,8 +434,8 @@
       },
       "VelopackUpdateDialog.Avalonia": {
         "type": "Transitive",
-        "resolved": "1.0.26",
-        "contentHash": "Rr2IBC7vakxMAtgVgY+XmmjWCx84GBs1NHOK1C4AWMZeSw6XYL9AXqdNK0kmlScLNnbcnM5/lZf4HPqpBacgCQ==",
+        "resolved": "1.0.28",
+        "contentHash": "Gie/nocqTgbZf+18SPEYQg0NOH8yKsWLyiXk4ozZCGzSvP8fn+Goz5DMUtrfUUk1oRLHyIjvU1rvb++H49lVig==",
         "dependencies": {
           "Avalonia": "12.2.1",
           "CommunityToolkit.Mvvm": "8.4.2",
@@ -461,8 +461,8 @@
           "Microsoft.Extensions.Configuration.Json": "[11.0.1, )",
           "Microsoft.Extensions.DependencyInjection": "[11.0.1, )",
           "Microsoft.Extensions.Options.ConfigurationExtensions": "[11.0.1, )",
-          "RealTimeTranslator.Core": "[1.0.67, )",
-          "VelopackUpdateDialog.Avalonia": "[1.0.26, )"
+          "RealTimeTranslator.Core": "[1.1.1, )",
+          "VelopackUpdateDialog.Avalonia": "[1.0.28, )"
         }
       }
     },

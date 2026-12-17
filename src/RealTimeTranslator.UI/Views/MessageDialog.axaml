@@ -1,0 +1,79 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:RealTimeTranslator.UI.Views"
+        x:Class="RealTimeTranslator.UI.Views.MessageDialog"
+        x:DataType="views:MessageDialog"
+        Width="450"
+        SizeToContent="Height"
+        Background="Transparent"
+        WindowDecorations="BorderOnly"
+        ExtendClientAreaTitleBarHeightHint="32"
+        ExtendClientAreaToDecorationsHint="True"
+        TransparencyLevelHint="AcrylicBlur"
+        WindowStartupLocation="CenterOwner">
+
+    <Window.Styles>
+        <Style Selector="Button.dialogAction">
+            <Setter Property="MinWidth" Value="100" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="Padding" Value="16,0" />
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style Selector="Button.dialogClose">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="Button.dialogClose:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#C42B1C" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+    </Window.Styles>
+
+    <Panel>
+        <ExperimentalAcrylicBorder IsHitTestVisible="False">
+            <ExperimentalAcrylicBorder.Material>
+                <ExperimentalAcrylicMaterial
+                    BackgroundSource="Digger"
+                    TintColor="{DynamicResource Color.Window}" />
+            </ExperimentalAcrylicBorder.Material>
+        </ExperimentalAcrylicBorder>
+
+        <!--  テーマ色の膜。透けても文字のコントラストを保つ  -->
+        <Border Background="{DynamicResource Brush.Window}" IsHitTestVisible="False" Opacity="0.5" />
+
+        <Grid RowDefinitions="32,*">
+            <Grid ColumnDefinitions="*,Auto" Background="Transparent" PointerPressed="TitleBar_PointerPressed">
+                <TextBlock x:Name="Caption" Margin="16,0,10,0" FontSize="12.5"
+                           FontWeight="SemiBold" Foreground="{DynamicResource Brush.FG1}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
+                <Button Grid.Column="1" Classes="dialogClose" Click="CloseButton_Click"
+                        AutomationProperties.Name="閉じる">
+                    <PathIcon Width="10" Height="10" Data="M0,0 L1,0 L10,9 L10,10 L9,10 L0,1 Z M9,0 L10,0 L10,1 L1,10 L0,10 L0,9 Z" />
+                </Button>
+            </Grid>
+            <Border Grid.Row="1" Margin="6,0,6,6" CornerRadius="14"
+                    BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}"
+                    Background="{DynamicResource Brush.Container}"
+                    SizeChanged="Surface_SizeChanged">
+                <Grid RowDefinitions="*,Auto">
+                    <ScrollViewer Margin="24,22,24,20" MaxHeight="420"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Auto">
+                        <TextBlock x:Name="MessageText" FontSize="14"
+                                   Foreground="{DynamicResource Brush.FG1}"
+                                   TextWrapping="Wrap" />
+                    </ScrollViewer>
+                    <Border Grid.Row="1" Padding="24,14">
+                        <Button Classes="dialogAction" HorizontalAlignment="Right"
+                                Content="OK" IsCancel="True" Click="CloseButton_Click" />
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+    </Panel>
+</Window>

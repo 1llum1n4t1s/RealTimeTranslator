@@ -34,11 +34,12 @@
             <ExperimentalAcrylicBorder.Material>
                 <ExperimentalAcrylicMaterial
                     BackgroundSource="Digger"
-                    TintColor="{DynamicResource Color.Window}"
-                    TintOpacity="1"
-                    MaterialOpacity="0.92" />
+                    TintColor="{DynamicResource Color.Window}" />
             </ExperimentalAcrylicBorder.Material>
         </ExperimentalAcrylicBorder>
+
+        <!--  テーマ色の膜。透け具合は Lhamiel と揃える  -->
+        <Border Background="{DynamicResource Brush.Window}" IsHitTestVisible="False" Opacity="0.5" />
 
         <!-- メインコンテンツ。タイトルバー (32px) の下にレイアウトされるよう上 Margin を 36 に -->
         <Grid Margin="16,36,16,16">
