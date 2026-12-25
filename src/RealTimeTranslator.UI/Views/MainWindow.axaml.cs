@@ -32,6 +32,35 @@ public partial class MainWindow : Window
     private ScrollViewer? _logScrollViewer;
     private Button? _jumpToLatestButton;
 
+    private void ApiKey_LostFocus(object? sender, RoutedEventArgs e)
+    {
+        // 別のウィンドウへ移っただけ、右クリックメニューを開いただけのフォーカス喪失では、書きかけの欄を整えない。
+        if (sender is not TextBox box) return;
+        if (box.ContextFlyout is { IsOpen: true } menu)
+        {
+            // メニューは全欄で共有される。別の欄で開いたときに書き換えると閉じてしまうので、閉じてから整える。
+            if (menu.Target != box) menu.Closed += OnClosed;
+            return;
+
+            void OnClosed(object? s, EventArgs args)
+            {
+                menu.Closed -= OnClosed;
+                if (!box.IsFocused && IsActive) TrimText(box);
+            }
+        }
+        if (IsActive) TrimText(sender);
+    }
+
+    private void ApiKey_KeyDown(object? sender, Avalonia.Input.KeyEventArgs e)
+    {
+        if (e.Key == Avalonia.Input.Key.Enter) TrimText(sender);
+    }
+
+    private static void TrimText(object? sender)
+    {
+        if (sender is TextBox { Text: { } text } box) box.Text = text.Trim();
+    }
+
     public MainWindow()
     {
         InitializeComponent();

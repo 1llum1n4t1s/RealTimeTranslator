@@ -379,10 +379,17 @@ public partial class SettingsViewModel : ObservableObject
 
     // ───── API設定プロパティ（自動保存付き） ─────
 
+    private string? _apiKeyInput;
+
     public string ApiKey
     {
-        get => _settings.OpenAIRealtime.ApiKey;
-        set => SetSetting(_settings.OpenAIRealtime.ApiKey, value, v => _settings.OpenAIRealtime.ApiKey = v);
+        // 欄は入力したままを返し (書き戻すとカーソルがずれる)、設定へは前後の空白を除いて入れる。
+        get => _apiKeyInput is { } input && input.Trim() == _settings.OpenAIRealtime.ApiKey ? input : _settings.OpenAIRealtime.ApiKey;
+        set
+        {
+            _apiKeyInput = value ?? string.Empty;
+            SetSetting(_settings.OpenAIRealtime.ApiKey, _apiKeyInput.Trim(), v => _settings.OpenAIRealtime.ApiKey = v);
+        }
     }
 
     /// <summary>字幕翻訳のプロバイダー。次の開始から有効になる (実行中は変更しても差し替わらない)。</summary>
@@ -422,10 +429,17 @@ public partial class SettingsViewModel : ObservableObject
         }
     }
 
+    private string? _geminiApiKeyInput;
+
     public string GeminiApiKey
     {
-        get => _settings.Gemini.ApiKey;
-        set => SetSetting(_settings.Gemini.ApiKey, value, v => _settings.Gemini.ApiKey = v);
+        // 欄は入力したままを返し (書き戻すとカーソルがずれる)、設定へは前後の空白を除いて入れる。
+        get => _geminiApiKeyInput is { } input && input.Trim() == _settings.Gemini.ApiKey ? input : _settings.Gemini.ApiKey;
+        set
+        {
+            _geminiApiKeyInput = value ?? string.Empty;
+            SetSetting(_settings.Gemini.ApiKey, _geminiApiKeyInput.Trim(), v => _settings.Gemini.ApiKey = v);
+        }
     }
 
     /// <summary>入力がすでに翻訳先言語のときも、その音声を翻訳先言語として出力する (Gemini の echoTargetLanguage)。</summary>

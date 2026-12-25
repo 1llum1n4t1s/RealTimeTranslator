@@ -331,6 +331,8 @@
                         <HeaderedContentControl Header="APIキー">
                             <StackPanel>
                                 <TextBox Text="{Binding ApiKey, Mode=TwoWay}"
+                                         LostFocus="ApiKey_LostFocus"
+                                         KeyDown="ApiKey_KeyDown"
                                          PasswordChar="*"
                                          PlaceholderText="sk-..."
                                          AutomationProperties.Name="OpenAI の API キー"
@@ -354,6 +356,8 @@
                         <HeaderedContentControl Header="APIキー">
                             <StackPanel>
                                 <TextBox Text="{Binding GeminiApiKey, Mode=TwoWay}"
+                                         LostFocus="ApiKey_LostFocus"
+                                         KeyDown="ApiKey_KeyDown"
                                          PasswordChar="*"
                                          PlaceholderText="AIza..."
                                          AutomationProperties.Name="Gemini の API キー"
